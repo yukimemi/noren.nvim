@@ -66,7 +66,7 @@ end
 --- bash / zsh / fish: an empty HOME whose rc turns on vi mode (noren must win over it)
 --- and sets the prompt, so the rc must have been sourced.
 ---@param shell "pwsh"|"bash"|"zsh"|"fish"
----@param opts? { prompt: string?, before: string?, after: string? }
+---@param opts? { prompt: string?, before: string?, after: string?, argv: string[]? }
 local function open(shell, opts)
   opts = opts or {}
   skip_unless(shell)
@@ -111,7 +111,7 @@ local function open(shell, opts)
       "vim.env.HOME = ...; vim.env.ZDOTDIR = nil; vim.env.LC_ALL = select(2, ...)",
       { home, vim.fn.has("mac") == 1 and "en_US.UTF-8" or "C.UTF-8" }
     )
-    child.lua('require("noren").setup({ shell = ... })', { shell })
+    child.lua('require("noren").setup({ shell = ... })', { opts.argv or shell })
   end
   child.lua('require("noren").open()')
   wait('require("noren").list()[1].at_prompt and require("noren").list()[1].integrated', "the prompt")
@@ -289,7 +289,7 @@ S["exit closes the terminal"] = function(shell)
 end
 
 T["fish preserves empty and multiline buffers in the editor protocol"] = function()
-  open("fish")
+  open("fish", { argv = { "fish", "--" } })
   child.lua([[
     local term = require("noren").list()[1]
     local expected = "echo 'a\n日本'\n"

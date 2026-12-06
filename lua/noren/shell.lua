@@ -48,7 +48,9 @@ function M.command(shell, integration)
     env.ZDOTDIR = M.zsh_dir
   elseif kind == "fish" then
     local script = M.fish_script:gsub("\\", "\\\\"):gsub("'", "\\'")
-    vim.list_extend(argv, { "--features=mark-prompt", "--init-command", "source '" .. script .. "'" })
+    table.insert(argv, 2, "--features=mark-prompt")
+    table.insert(argv, 3, "--init-command")
+    table.insert(argv, 4, "source '" .. script .. "'")
   end
   return argv, env
 end
