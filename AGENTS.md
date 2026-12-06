@@ -397,11 +397,11 @@ fails every night and no template update ever reaches the repo.
 ## noren.nvim conventions
 
 - **The Lua side and the shell integrations (`shell/noren.ps1`, `shell/noren.bash`,
-  `shell/noren.zsh` + `shell/zsh/.zshenv`) share a protocol with no compiler in between.**
+  `shell/noren.zsh` + `shell/zsh/.zshenv`, `shell/noren.fish`) share a protocol with no compiler in between.**
   `lua/noren/term.lua` (`Term:on_request`) reads `OSC 133;A` (prompt start), `OSC 133;B`
   (input start, sets `at_prompt`), `OSC 133;C` (command accepted, clears it), `OSC 7`,
   `OSC 1337;noren-ready;<unit>` (integration loaded; `utf-16` pwsh, `utf-32` = characters
-  for zsh and bash 5+, `utf-8` = bytes for bash 4.4) and `OSC 1337;noren-state` (query
+  for zsh, fish and bash 5+, `utf-8` = bytes for bash 4.4) and `OSC 1337;noren-state` (query
   answer). `QUERY` / `APPLY` in `term.lua` are the escape sequences bound in every
   integration (`Ctrl+Shift+F11` / `Ctrl+Shift+F12`). Requests are files in `$NOREN_IO`
   the shell claims by renaming: `query-<id>.req` is answered with
@@ -415,6 +415,8 @@ fails every night and no template update ever reaches the repo.
 - zsh: B comes from `zle-line-init`, which runs after the prompt is drawn; bash has no
   such hook, so B is appended to `PS1` (in the last `PROMPT_COMMAND`, after a framework
   rebuilt it). zsh setup that `.zshrc` could undo waits for the first prompt.
+- fish uses native OSC 133 markers (B since 4.3) rather than wrapping the user's prompt;
+  OSC 7 is emitted in the `fish_prompt` event. `--init-command` runs after user config.
 - bash redraws its line (clearing it first) after every `bind -x` handler, which drops
   Normal mode's cursor to column 0; `Term:pin_cursor` puts it back after the overlay.
 - `TermRequest`'s `cursor` column is a **screen cell**, `nvim_win_get_cursor` is a
@@ -426,7 +428,8 @@ fails every night and no template update ever reaches the repo.
 - **Windows tests:** the mini.test child's stdio are pipes, and Neovim's ConPTY jobs
   inherit them, so pwsh would write into the pipes instead of the terminal.
   `tests/test_terminal.lua` clears the child's std handles via LuaJIT FFI. Keep it.
-- The end-to-end tests run every case in `T["shell"]` for pwsh, bash and zsh (bash and
-  zsh skip on Windows or when missing; bash also below 4.4). pwsh runs with `-NoProfile`,
-  no predictions and `-HistorySaveStyle SaveNothing`; bash and zsh get an empty `HOME`
-  whose rc turns on vi mode, which noren must override. Locally, Linux runs in WSL.
+- The end-to-end tests run every case in `T["shell"]` for pwsh, bash, zsh and fish
+  (POSIX shells skip on Windows or when missing; bash also below 4.4, fish below 4.3).
+  pwsh runs with `-NoProfile`, no predictions and `-HistorySaveStyle SaveNothing`;
+  bash, zsh and fish get an empty `HOME` whose rc turns on vi mode, which noren must
+  override. Locally, Linux runs in WSL.

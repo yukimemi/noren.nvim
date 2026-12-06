@@ -16,7 +16,7 @@
 #         On success, renames the claim to apply-<id>.req.claimed.applied.
 #     Cursors are UTF-16 indexes, as PSReadLine counts; OSC 1337;noren-ready;utf-16 says
 #     so. No JSON cmdlets: their first use can take over a second on a cold machine.
-#     The same protocol is spoken by noren.bash and noren.zsh.
+#     The same protocol is spoken by noren.bash, noren.zsh and noren.fish.
 
 if (-not (Get-Module PSReadLine)) {
   return

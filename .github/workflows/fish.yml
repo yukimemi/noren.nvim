@@ -1,0 +1,27 @@
+name: Fish integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  fish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: rhysd/action-setup-vim@v1.6.1
+        with:
+          neovim: true
+          version: stable
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: echasnovski/mini.nvim
+          path: deps/mini.nvim
+      - name: Install fish 4.3.3
+        run: |
+          mkdir -p "$RUNNER_TEMP/fish"
+          curl -fsSL https://github.com/fish-shell/fish-shell/releases/download/4.3.3/fish-4.3.3-linux-x86_64.tar.xz | tar -xJf - -C "$RUNNER_TEMP/fish"
+          echo "$RUNNER_TEMP/fish" >> "$GITHUB_PATH"
+      - name: Run terminal tests
+        run: nvim -u NONE -l scripts/run_tests.lua tests/test_terminal.lua
