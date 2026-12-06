@@ -24,7 +24,13 @@ Set-PSReadLineKeyHandler -Chord Ctrl+Shift+F11 -Description 'noren: report the c
     return
   }
   $id = [IO.Path]::GetFileNameWithoutExtension($file).Substring(6)
-  [IO.File]::Delete($file)
+  # A timed-out query may have been cancelled since GetFiles.
+  try {
+    [IO.File]::Move($file, "$file.claimed")
+  } catch [IO.FileNotFoundException] {
+    return
+  }
+  [IO.File]::Delete("$file.claimed")
   $line = $null
   $cursor = $null
   [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
@@ -40,8 +46,18 @@ Set-PSReadLineKeyHandler -Chord Ctrl+Shift+F12 -Description 'noren: replace the 
   if (-not $file) {
     return
   }
-  $state = [IO.File]::ReadAllText($file, [Text.Encoding]::UTF8) | ConvertFrom-Json
-  [IO.File]::Delete($file)
+  # Claim atomically against Neovim cancelling a timed-out request.
+  $claimed = "$file.claimed"
+  try {
+    [IO.File]::Move($file, $claimed)
+  } catch [IO.FileNotFoundException] {
+    return
+  }
+  try {
+    $state = [IO.File]::ReadAllText($claimed, [Text.Encoding]::UTF8) | ConvertFrom-Json
+  } finally {
+    [IO.File]::Delete($claimed)
+  }
   $line = $null
   $cursor = $null
   [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)

@@ -265,6 +265,9 @@ function Term:query()
     return self.state ~= nil
   end, 5)
   self.pending_query = nil
+  if not self.state then
+    os.remove(vim.fs.joinpath(self.io, "query-" .. id .. ".json"))
+  end
   return self.state
 end
 
@@ -274,7 +277,17 @@ end
 ---@param cursor integer
 ---@param execute boolean?
 function Term:apply(line, cursor, execute)
-  self:queue("apply", { line = line == nil and vim.NIL or line, cursor = cursor, execute = execute }, APPLY)
+  local id = self:queue("apply", { line = line == nil and vim.NIL or line, cursor = cursor, execute = execute }, APPLY)
+  local path = vim.fs.joinpath(self.io, "apply-" .. id .. ".json")
+  if not vim.wait(self.config.query_timeout, function()
+    return not vim.uv.fs_stat(path)
+  end, 5) then
+    -- The shell claims requests by moving them out of the queue. If we can remove
+    -- this one, it was not claimed and must never be picked up by a later key.
+    if os.remove(path) or vim.uv.fs_stat(path) then
+      error("the shell did not consume the apply request")
+    end
+  end
 end
 
 --- Byte column of screen cell `cells` in `line` (TermRequest reports cursors in cells).

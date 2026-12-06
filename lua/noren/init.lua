@@ -9,7 +9,7 @@ local defaults = {
   close_on_exit = true, -- wipe the terminal when the shell exits with status 0
   cwd_sync = true, -- :lcd the terminal's windows to the shell's directory (OSC 7)
   keymaps = true, -- buffer-local <Esc> (Terminal mode), i/a/I/A and the editing keys (Normal mode)
-  query_timeout = 1000, -- ms to wait for the shell to report its command line
+  query_timeout = 1000, -- ms to wait for a shell query answer or apply consumption
 }
 
 M.config = vim.deepcopy(defaults)

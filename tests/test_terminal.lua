@@ -233,7 +233,7 @@ end
 
 T["a late query answer does not satisfy the next query"] = function()
   child.lua([[
-    local term = require("noren.term").new({ query_timeout = 30 })
+    local term = require("noren.term").new({ query_timeout = 200 })
     local function answer(id, line)
       local payload = vim.base64.encode(vim.json.encode({ id = id, line = line, cursor = 0 }))
       term:on_request("\27]1337;noren-state;" .. payload, { 1, 0 })
@@ -243,10 +243,44 @@ T["a late query answer does not satisfy the next query"] = function()
       return tostring(self.request_id)
     end
     assert(term:query() == nil)
-    vim.defer_fn(function() answer("1", "old") end, 1)
-    vim.defer_fn(function() answer("2", "new") end, 10)
+    vim.schedule(function()
+      answer("1", "old")
+      vim.defer_fn(function() answer("2", "new") end, 20)
+    end)
     assert(term:query().line == "new")
     vim.fn.delete(term.io, "rf")
+  ]])
+end
+
+T["an unhandled query does not prevent the next query from succeeding"] = function()
+  open()
+  type_text("echo current")
+  wait_line_ends("echo current")
+  child.lua([[
+    local term = require("noren").list()[1]
+    local send = vim.api.nvim_chan_send
+    vim.api.nvim_chan_send = function() end
+    local state = term:query()
+    vim.api.nvim_chan_send = send
+    assert(state == nil)
+    assert(term:query().line == "echo current")
+  ]])
+end
+
+T["an unhandled execute request cannot run during a later cursor movement"] = function()
+  open()
+  type_text("echo current")
+  wait_line_ends("echo current")
+  child.lua([[
+    local term = require("noren").list()[1]
+    local send = vim.api.nvim_chan_send
+    vim.api.nvim_chan_send = function() end
+    local ok = pcall(term.apply, term, "echo stale", 0, true)
+    vim.api.nvim_chan_send = send
+    assert(not ok)
+    term:apply(nil, 0)
+    local state = term:query()
+    assert(state.line == "echo current" and state.cursor == 0)
   ]])
 end
 
