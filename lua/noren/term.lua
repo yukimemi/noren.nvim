@@ -7,6 +7,7 @@ local api = vim.api
 ---@field io string directory of queued requests for the shell
 ---@field request_id integer number of requests queued in `io`
 ---@field integrated boolean noren's shell integration is loaded (OSC 1337;noren-ready)
+---@field unit "utf-8"|"utf-16"|"utf-32" what the shell's cursor positions count (bytes, UTF-16 units, characters)
 ---@field at_prompt boolean shell is waiting for input (between OSC 133 B and C)
 ---@field input_start integer[]? row (1-indexed) and screen cell (0-indexed) where the command line starts (OSC 133 B)
 ---@field pending_query string? ID of the query currently awaiting an answer
@@ -15,7 +16,8 @@ local api = vim.api
 local Term = {}
 Term.__index = Term
 
--- Bound by shell/noren.ps1: Ctrl+Shift+F11 reports the command line, Ctrl+Shift+F12 replaces it.
+-- Bound by noren's shell integrations (shell/): Ctrl+Shift+F11 reports the command line,
+-- Ctrl+Shift+F12 replaces it.
 local QUERY, APPLY = "\27[23;6~", "\27[24;6~"
 
 -- Normal-mode keys that edit the command line in the overlay.
@@ -133,10 +135,10 @@ function Term:focus()
 end
 
 function Term:start()
-  local argv = require("noren.shell").command(self.config.shell, self.config.shell_integration)
+  local argv, env = require("noren.shell").command(self.config.shell, self.config.shell_integration)
   self.chan = vim.fn.jobstart(argv, {
     term = true,
-    env = { NOREN = "1", NOREN_IO = self.io },
+    env = vim.tbl_extend("force", env, { NOREN = "1", NOREN_IO = self.io }),
     on_exit = function(_, code)
       vim.fn.delete(self.io, "rf")
       if code == 0 and self.config.close_on_exit then
@@ -171,6 +173,15 @@ function Term:attach()
       self:sync_cwd()
     end,
   })
+  api.nvim_buf_attach(buf, false, {
+    on_lines = function()
+      if self.pin then
+        vim.schedule(function()
+          self:apply_pin()
+        end)
+      end
+    end,
+  })
   if not self.config.keymaps then
     return
   end
@@ -202,7 +213,10 @@ function Term:on_request(seq, cursor)
   end
   local noren, payload = seq:match("^\27%]1337;noren%-(%a+);?(.*)$")
   if noren == "ready" then
-    self.integrated = true
+    self.integrated = payload == "utf-8" or payload == "utf-16" or payload == "utf-32"
+    if self.integrated then
+      self.unit = payload
+    end
   elseif noren == "state" then
     local id, index, line = vim.base64.decode(payload):match("^(%d+)\n(%-?%d+)\n(.*)$")
     if id and id == self.pending_query then
@@ -265,30 +279,55 @@ function Term:query()
   return self.state
 end
 
---- Replace the shell's command line (nil: keep it) and move its cursor to `cursor`
---- (UTF-16 index; -1: end of line); `execute` runs it once replaced. Returns when the shell
---- is done with it: pwsh on Unix garbles a key that arrives while a handler runs.
+--- Replace the shell's command line (nil: keep it) and move its cursor to `cursor` (in
+--- `unit`; -1: end of line). Returns when the shell is done with it: pwsh on Unix garbles a
+--- key that arrives while a handler runs, and `execute` presses Enter only then.
 ---@param line string?
 ---@param cursor integer
 ---@param execute boolean?
 function Term:apply(line, cursor, execute)
-  local body = ("%d\n%d\n%d\n%s"):format(cursor, execute and 1 or 0, line and 1 or 0, line or "")
+  local body = ("%d\n%d\n%s"):format(cursor, line and 1 or 0, line or "")
   local path = self:queue("apply", body, APPLY)
   local claimed = path .. ".claimed"
+  local applied = claimed .. ".applied"
   local timeout = self.config.query_timeout
-  if vim.wait(timeout, function()
+  local done = vim.wait(timeout, function()
     return not vim.uv.fs_stat(path) and not vim.uv.fs_stat(claimed)
-  end, 5) then
-    return
-  end
+  end, 5)
   -- The shell takes a request by renaming it. One still in place was never taken: remove it
   -- so a later key cannot pick it up. A taken one is being applied: let it finish.
-  if os.remove(path) then
-    error("the shell did not take the request")
+  if not done then
+    if os.remove(path) then
+      error("the shell did not take the request")
+    end
+    if not vim.wait(5 * timeout, function()
+      return not vim.uv.fs_stat(claimed)
+    end, 5) then
+      error("the shell did not finish applying the request")
+    end
   end
-  vim.wait(5 * timeout, function()
-    return not vim.uv.fs_stat(claimed)
-  end, 5)
+  if not os.remove(applied) then
+    error("the shell did not confirm the applied request")
+  end
+  if execute then
+    api.nvim_chan_send(self.chan, "\r")
+  end
+end
+
+--- Position of byte `col` of `text`, in the shell's `unit`.
+---@param text string
+---@param col integer?
+---@return integer
+function Term:index(text, col)
+  return vim.str_utfindex(text, self.unit, col)
+end
+
+--- Byte offset into `text` of shell position `index` (`unit`).
+---@param text string
+---@param index integer
+---@return integer
+function Term:byte(text, index)
+  return vim.str_byteindex(text, self.unit, index)
 end
 
 --- Byte column of screen cell `cells` in `line` (TermRequest reports cursors in cells).
@@ -305,6 +344,30 @@ local function cell_to_byte(line, cells)
   return byte + math.max(0, cells - width)
 end
 
+--- Keep `win`'s Normal-mode cursor on screen cell `cell` of the command line's first row
+--- for a moment. A shell that redraws its line after a write-back (bash after `bind -x`
+--- clears it first) otherwise leaves the cursor at column 0.
+---@param win integer
+---@param cell integer
+function Term:pin_cursor(win, cell)
+  self.pin = { win = win, cell = cell, expires = vim.uv.hrtime() + 5e8 }
+  self:apply_pin()
+end
+
+function Term:apply_pin()
+  local pin = self.pin
+  if not pin or vim.uv.hrtime() > pin.expires or not self.input_start then
+    self.pin = nil
+    return
+  end
+  if not api.nvim_win_is_valid(pin.win) or api.nvim_win_get_buf(pin.win) ~= self.buf then
+    return
+  end
+  local row = self.input_start[1]
+  local line = api.nvim_buf_get_lines(self.buf, row - 1, row, false)[1] or ""
+  api.nvim_win_set_cursor(pin.win, { row, math.max(0, math.min(cell_to_byte(line, pin.cell), #line - 1)) })
+end
+
 --- Last row of the command line starting on row `first`: every row it soft-wraps onto
 --- is full; a shorter row ends it.
 ---@param first integer
@@ -319,7 +382,7 @@ function Term:last_input_row(first)
   return last
 end
 
---- UTF-16 index into the command line of the character under the Neovim cursor
+--- Index (in `unit`) into the command line of the character under the Neovim cursor
 --- (`after`: of the position after it). A position inside the prompt is index 0;
 --- nil when the cursor is not on the command line's rows.
 ---@param after boolean?
@@ -338,7 +401,7 @@ function Term:cursor_index(after)
   end
   lines[#lines] = last:sub(1, col) .. (" "):rep(col - #last)
   lines[1] = lines[1]:sub(start + 1)
-  return vim.str_utfindex(table.concat(lines), "utf-16")
+  return self:index(table.concat(lines))
 end
 
 ---@return boolean

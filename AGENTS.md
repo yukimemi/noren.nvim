@@ -396,19 +396,27 @@ fails every night and no template update ever reaches the repo.
 
 ## noren.nvim conventions
 
-- **The Lua side and `shell/noren.ps1` share a protocol with no compiler in between.**
+- **The Lua side and the shell integrations (`shell/noren.ps1`, `shell/noren.bash`,
+  `shell/noren.zsh` + `shell/zsh/.zshenv`) share a protocol with no compiler in between.**
   `lua/noren/term.lua` (`Term:on_request`) reads `OSC 133;A` (prompt start), `OSC 133;B`
   (input start, sets `at_prompt`), `OSC 133;C` (command accepted, clears it), `OSC 7`,
-  `OSC 1337;noren-ready` (integration loaded) and `OSC 1337;noren-state` (query answer).
-  `QUERY` / `APPLY` in `term.lua` are the escape sequences of the
-  `Ctrl+Shift+F11` / `Ctrl+Shift+F12` handlers. Requests are files in `$env:NOREN_IO`
+  `OSC 1337;noren-ready;<unit>` (integration loaded; `utf-16` pwsh, `utf-32` = characters
+  for zsh and bash 5+, `utf-8` = bytes for bash 4.4) and `OSC 1337;noren-state` (query
+  answer). `QUERY` / `APPLY` in `term.lua` are the escape sequences bound in every
+  integration (`Ctrl+Shift+F11` / `Ctrl+Shift+F12`). Requests are files in `$NOREN_IO`
   the shell claims by renaming: `query-<id>.req` is answered with
   `"<id>\n<cursor>\n<line>"` (base64), `apply-<id>.req` holds
-  `"<cursor>\n<execute>\n<has line>\n<line>"`. `cursor` is a **UTF-16** index
-  (PSReadLine's). The shell keeps an apply claim until it is done, and Neovim sends no
-  key before: pwsh on Unix garbles one that arrives while a handler runs. No JSON
-  cmdlets in the handlers: their first use is slow on a cold machine. Change both files
+  `"<cursor>\n<has line>\n<line>"`; the shell confirms success by renaming the claim
+  to `apply-<id>.req.claimed.applied`, which Neovim consumes before sending Enter
+  for `<CR>`. Neovim sends no key before the claim is released:
+  pwsh on Unix garbles one that arrives while a handler runs. No JSON cmdlets in
+  the pwsh handlers: their first use is slow on a cold machine. Change all of them
   together.
+- zsh: B comes from `zle-line-init`, which runs after the prompt is drawn; bash has no
+  such hook, so B is appended to `PS1` (in the last `PROMPT_COMMAND`, after a framework
+  rebuilt it). zsh setup that `.zshrc` could undo waits for the first prompt.
+- bash redraws its line (clearing it first) after every `bind -x` handler, which drops
+  Normal mode's cursor to column 0; `Term:pin_cursor` puts it back after the overlay.
 - `TermRequest`'s `cursor` column is a **screen cell**, `nvim_win_get_cursor` is a
   **byte**. `input_start` keeps the cell; convert with `cell_to_byte` before comparing.
 - `OSC 133;A` must not be emitted on `[PSConsoleReadLine]::InvokePrompt()` repaints
@@ -418,5 +426,7 @@ fails every night and no template update ever reaches the repo.
 - **Windows tests:** the mini.test child's stdio are pipes, and Neovim's ConPTY jobs
   inherit them, so pwsh would write into the pipes instead of the terminal.
   `tests/test_terminal.lua` clears the child's std handles via LuaJIT FFI. Keep it.
-- The end-to-end tests need `pwsh` on PATH (present on all GitHub-hosted runners) and run
-  it with `-NoProfile`, no predictions and `-HistorySaveStyle SaveNothing`.
+- The end-to-end tests run every case in `T["shell"]` for pwsh, bash and zsh (bash and
+  zsh skip on Windows or when missing; bash also below 4.4). pwsh runs with `-NoProfile`,
+  no predictions and `-HistorySaveStyle SaveNothing`; bash and zsh get an empty `HOME`
+  whose rc turns on vi mode, which noren must override. Locally, Linux runs in WSL.
