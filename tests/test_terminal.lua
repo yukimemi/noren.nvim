@@ -24,14 +24,23 @@ local T = MiniTest.new_set({
   },
 })
 
+-- Polls from this side: a `vim.wait` inside the child would nest in the one an editing key
+-- runs while it waits for the shell, and neither could finish.
 local function wait(expr, what)
-  local ok = child.lua("return vim.wait(20000, function() return " .. expr .. " end, 20)")
-  assert(ok, "timed out waiting for " .. what)
+  local deadline = vim.uv.hrtime() + 20e9
+  repeat
+    if child.lua_get(expr) then
+      return
+    end
+    vim.uv.sleep(20)
+  until vim.uv.hrtime() > deadline
+  error("timed out waiting for " .. what)
 end
 
 -- No profile, no predictions (their ghost text would trail the typed text), no history written
--- to the user's file. `before` runs before noren's integration loads (e.g. a prompt function),
--- `after` once it has switched PSReadLine to Emacs mode, which resets key handlers.
+-- to the user's file. `before` runs before noren's integration loads; by default it sets a
+-- short prompt, so command lines do not wrap with long checkout paths. `after` runs once
+-- the integration has switched PSReadLine to Emacs mode, which resets key handlers.
 local function open(before, after)
   local script = child.lua_get('require("noren.shell").pwsh_script'):gsub("'", "''")
   child.lua('require("noren").setup({ shell = ..., shell_integration = false })', {
@@ -42,7 +51,7 @@ local function open(before, after)
       "-NoExit",
       "-Command",
       ("Set-PSReadLineOption -PredictionSource None -HistorySaveStyle SaveNothing; %s; . '%s'; %s"):format(
-        before or "",
+        before or "function global:prompt { 'PS> ' }",
         script,
         after or ""
       ),
@@ -76,8 +85,9 @@ T["Esc leaves Terminal mode only while the shell waits at the prompt"] = functio
   child.type_keys("<Esc>")
   eq(child.api.nvim_get_mode().mode, "nt")
 
+  -- `i` waits for the shell to take the cursor move before entering Terminal mode.
   child.type_keys("i")
-  eq(child.api.nvim_get_mode().mode, "t")
+  wait('vim.api.nvim_get_mode().mode == "t"', "Terminal mode")
   -- Ends on its own: CI runners may start processes that ignore Ctrl-C.
   type_text("Start-Sleep 3")
   child.type_keys("<CR>")
@@ -153,6 +163,118 @@ T["cursor sync follows a command line that wraps over several rows"] = function(
   wait_line_ends(before .. "ZQ" .. after)
   child.type_keys("<Esc>", "?", "Z", "<CR>", "a", "Y")
   wait_line_ends(before .. "ZYQ" .. after)
+end
+
+local function overlay_open()
+  return child.lua_get("vim.bo.buftype") == "nofile"
+end
+
+-- The editing keys wait for the shell's answer before the overlay opens.
+local function wait_overlay(line)
+  wait(("vim.bo.buftype == 'nofile' and vim.api.nvim_get_current_line() == %q"):format(line), "the overlay: " .. line)
+end
+
+T["an operator edits the command line in the overlay; <Esc> puts it back"] = function()
+  open()
+  type_text("echo hello world")
+  wait_line_ends("echo hello world")
+  child.type_keys("<Esc>", "F", "h", "d", "w")
+  wait_overlay("echo world")
+  child.type_keys("<Esc>")
+  wait_line_ends("echo world")
+  wait('vim.api.nvim_get_mode().mode == "nt" and vim.bo.buftype == "terminal"', "the terminal in Normal mode")
+  -- The shell cursor follows the overlay's: typing goes where `dw` left off.
+  child.type_keys("i", "X")
+  wait_line_ends("echo Xworld")
+end
+
+T["entering Insert mode in the overlay continues in the shell"] = function()
+  open()
+  type_text("echo hello world")
+  wait_line_ends("echo hello world")
+  child.type_keys("<Esc>", "F", "h", "c", "w")
+  wait('vim.api.nvim_get_mode().mode == "t"', "Terminal mode")
+  eq(overlay_open(), false)
+  type_text("bye")
+  wait_line_ends("echo bye world")
+end
+
+T["<CR> in the overlay runs the edited command"] = function()
+  open()
+  type_text("echo abcd")
+  wait_line_ends("echo abcd")
+  child.type_keys("<Esc>", "F", "b", "x")
+  wait_overlay("echo acd")
+  child.type_keys("<CR>")
+  wait('vim.tbl_contains(vim.api.nvim_buf_get_lines(0, 0, -1, false), "acd")', "the command's output")
+  wait('require("noren").list()[1].at_prompt', "the next prompt")
+end
+
+T["a late query answer does not satisfy the next query"] = function()
+  child.lua([[
+    local term = require("noren.term").new({ query_timeout = 200 })
+    local function answer(id, line)
+      local payload = vim.base64.encode(("%010d\n0\n%s"):format(id, line))
+      term:on_request("\27]1337;noren-state;" .. payload, { 1, 0 })
+    end
+    -- No shell: count requests without sending keys.
+    term.queue = function(self)
+      self.request_id = self.request_id + 1
+      return vim.fs.joinpath(self.io, "none"), ("%010d"):format(self.request_id)
+    end
+    assert(term:query() == nil)
+    vim.schedule(function()
+      answer(1, "old")
+      vim.defer_fn(function() answer(2, "new") end, 20)
+    end)
+    assert(term:query().line == "new")
+    vim.fn.delete(term.io, "rf")
+  ]])
+end
+
+T["an unhandled query does not prevent the next query from succeeding"] = function()
+  open()
+  type_text("echo current")
+  wait_line_ends("echo current")
+  child.lua([[
+    local term = require("noren").list()[1]
+    local send = vim.api.nvim_chan_send
+    vim.api.nvim_chan_send = function() end
+    local state = term:query()
+    vim.api.nvim_chan_send = send
+    assert(state == nil)
+    assert(term:query().line == "echo current")
+  ]])
+end
+
+T["an unhandled execute request cannot run during a later cursor movement"] = function()
+  open()
+  type_text("echo current")
+  wait_line_ends("echo current")
+  child.lua([[
+    local term = require("noren").list()[1]
+    local send = vim.api.nvim_chan_send
+    vim.api.nvim_chan_send = function() end
+    local ok = pcall(term.apply, term, "echo stale", 0, true)
+    vim.api.nvim_chan_send = send
+    assert(not ok)
+    term:apply(nil, 0)
+    local state = term:query()
+    assert(state.line == "echo current" and state.cursor == 0)
+  ]])
+end
+
+T["the overlay holds the shell's text and counts UTF-16 like PSReadLine"] = function()
+  open()
+  type_text("echo 😀あいう")
+  wait_line_ends("echo 😀あいう")
+  -- `/` rather than `F`: where Normal mode puts the cursor after an emoji varies by platform.
+  child.type_keys("<Esc>", "/", "い", "<CR>", "x")
+  wait_overlay("echo 😀あう")
+  child.type_keys("<Esc>")
+  wait('vim.bo.buftype == "terminal"', "the terminal")
+  -- The shell's own line and UTF-16 cursor: on う, after "echo " (5), 😀 (2) and あ (1).
+  eq(child.lua_get('require("noren").list()[1]:query()'), { line = "echo 😀あう", cursor = 8 })
 end
 
 T["OSC 7 follows the shell's directory with :lcd"] = function()

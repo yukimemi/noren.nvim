@@ -377,14 +377,23 @@ fails every night and no template update ever reaches the repo.
 
 - **The Lua side and `shell/noren.ps1` share a protocol with no compiler in between.**
   `lua/noren/term.lua` (`Term:on_request`) reads `OSC 133;A` (prompt start), `OSC 133;B`
-  (input start, sets `at_prompt`), `OSC 133;C` (command accepted, clears it) and `OSC 7`.
-  Change both files together; the README's "Other shells" section lists the same contract.
+  (input start, sets `at_prompt`), `OSC 133;C` (command accepted, clears it), `OSC 7`,
+  `OSC 1337;noren-ready` (integration loaded) and `OSC 1337;noren-state` (query answer).
+  `QUERY` / `APPLY` in `term.lua` are the escape sequences of the
+  `Ctrl+Shift+F11` / `Ctrl+Shift+F12` handlers. Requests are files in `$env:NOREN_IO`
+  the shell claims by renaming: `query-<id>.req` is answered with
+  `"<id>\n<cursor>\n<line>"` (base64), `apply-<id>.req` holds
+  `"<cursor>\n<execute>\n<has line>\n<line>"`. `cursor` is a **UTF-16** index
+  (PSReadLine's). The shell keeps an apply claim until it is done, and Neovim sends no
+  key before: pwsh on Unix garbles one that arrives while a handler runs. No JSON
+  cmdlets in the handlers: their first use is slow on a cold machine. Change both files
+  together.
 - `TermRequest`'s `cursor` column is a **screen cell**, `nvim_win_get_cursor` is a
   **byte**. `input_start` keeps the cell; convert with `cell_to_byte` before comparing.
 - `OSC 133;A` must not be emitted on `[PSConsoleReadLine]::InvokePrompt()` repaints
   (`$global:__NorenReading` guard): an A in the middle of editing clears `at_prompt`.
-- Leaving Terminal mode moves the cursor one character left. The `<Esc>` mapping records
-  the exact shell cursor while still in Terminal mode; `TermLeave` only covers other exits.
+- Shell cursor positions are set through `APPLY`, never with arrow keys: the screen
+  shows PSReadLine's inline prediction as text, and `→` at the end of the line accepts it.
 - **Windows tests:** the mini.test child's stdio are pipes, and Neovim's ConPTY jobs
   inherit them, so pwsh would write into the pipes instead of the terminal.
   `tests/test_terminal.lua` clears the child's std handles via LuaJIT FFI. Keep it.

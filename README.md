@@ -8,6 +8,8 @@ A small terminal for Neovim that replaces your shell's vi mode with Neovim's own
 
 - `<Esc>` at the prompt leaves Terminal mode. While a command runs, `<Esc>` goes to the program (vim, fzf, lazygit, …).
 - Move anywhere on the command line in Normal mode, press `i` / `a` / `I` / `A`, and the shell's cursor follows.
+- Edit the command line with any Normal-mode command (`dw`, `ciw`, `x`, `p`, `.`, `u`, …): an overlay holding the
+  shell's own text opens right on top of it.
 - The terminal's windows `:lcd` to the shell's current directory.
 
 The shell tells Neovim where the prompt is with [OSC 133](https://gitlab.freedesktop.org/Per_Bothner/specifications/blob/master/proposals/semantic-prompts.md)
@@ -59,9 +61,28 @@ Buffer-local, in the terminal buffer:
 | `<Esc>` | Terminal | At the prompt: go to Normal mode. While a command runs: send `Esc` to it |
 | `i` / `a` | Normal | Move the shell cursor before / after the character under the cursor, then Terminal mode |
 | `I` / `A` | Normal | Move the shell cursor to the start / end of the command line, then Terminal mode |
+| `c` `d` `x` `X` `s` `S` `C` `D` `r` `p` `P` `~` `<Del>` | Normal | Open the overlay and run the command there (counts and registers work) |
 
 `<C-\><C-n>` still leaves Terminal mode anywhere. If the Neovim cursor is outside the command line (in the
-scrollback), `i` / `a` just enter Terminal mode; a position before the command line moves the shell cursor to its start.
+scrollback), these keys do what they normally do; a position inside the prompt counts as the start of the command line.
+
+## The overlay
+
+The editing keys ask the shell for its command line and open a float laid exactly over it, with the same text and
+the cursor where yours was. It is a plain Neovim buffer: operators, text objects, `.`, `u`, registers and your
+mappings all work. The text goes back to the shell (`PSConsoleReadLine::Replace`) when you:
+
+| Do | Then |
+| --- | --- |
+| enter Insert mode (`i`, `a`, `o`, the end of `cw`, …) | Terminal mode continues in the shell at that position, with the shell's own completion |
+| `<Esc>` | Normal mode in the terminal |
+| `<CR>` | the command runs (only once the shell has taken the edited text) |
+| leave the window | nothing else |
+
+`<C-c>` in the overlay discards the edit and leaves the shell's line as it was. If the shell does not take the text
+within `query_timeout`, the overlay stays open with a warning, so the edit is not lost.
+
+The text comes from PSReadLine, not from the screen, so the gray inline prediction never ends up in it.
 
 ## Your shell keeps its vi mode elsewhere
 
@@ -79,12 +100,14 @@ if (-not $env:NOREN) {
 
 ## Other shells
 
-Any shell works when it emits, around its command line:
+Any shell gets `<Esc>` and the directory following when it emits, around its command line:
 
 - `OSC 133 ; B` where input starts (end of the prompt), and `OSC 133 ; C` when a command is accepted
 - `OSC 7 ; file://<host><path>` with the current directory
 
-and has its own line editing in Emacs mode while `$NOREN` is set. Set `shell` to its executable.
+and has its own line editing in Emacs mode while `$NOREN` is set. Set `shell` to its executable. Moving the shell
+cursor and the overlay need noren's own handlers for reading and replacing the command line, which exist for
+PowerShell only (`shell/noren.ps1`); elsewhere `i` / `a` / `I` / `A` just enter Terminal mode.
 
 ## Configuration
 
@@ -98,15 +121,16 @@ require("noren").setup({
   close_on_exit = true,     -- wipe the terminal when the shell exits with status 0
   cwd_sync = true,          -- :lcd the terminal's windows to the shell's directory
   keymaps = true,           -- the keys above
+  query_timeout = 1000,     -- ms to wait for a shell query answer or apply consumption
 })
 ```
 
 ## Limitations
 
-- Cursor movement counts characters on screen rows. A command line spanning several lines (PSReadLine's `>>`
-  continuation) is not followed; `i` / `a` on it just enter Terminal mode.
-- PSReadLine's inline prediction is drawn as text after the cursor. Moving onto it and pressing `i` / `a` accepts
-  the prediction, as `→` would.
+- Positions are counted on the command line's screen rows. On a command line spanning several lines (PSReadLine's
+  `>>` continuation), `i` / `a` and the editing keys work on the first line only; elsewhere they do what they
+  normally do.
+- noren binds `Ctrl+Shift+F11` and `Ctrl+Shift+F12` in PSReadLine to exchange the command line.
 
 ## Lua API
 
