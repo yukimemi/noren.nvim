@@ -53,22 +53,24 @@ Set-PSReadLineKeyHandler -Chord Ctrl+Shift+F12 -Description 'noren: replace the 
   } catch [IO.FileNotFoundException] {
     return
   }
+  # The claim stays until the line is replaced: Neovim sends its next key only after it is
+  # gone, since pwsh on Unix garbles an escape sequence that arrives while a handler runs.
   try {
     $state = [IO.File]::ReadAllText($claimed, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $line = $null
+    $cursor = $null
+    [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+    if ($null -ne $state.line) {
+      [Microsoft.PowerShell.PSConsoleReadLine]::Replace(0, $line.Length, $state.line)
+      $line = $state.line
+    }
+    $target = if ($state.cursor -lt 0) { $line.Length } else { [Math]::Min($state.cursor, $line.Length) }
+    [Microsoft.PowerShell.PSConsoleReadLine]::SetCursorPosition($target)
+    if ($state.execute) {
+      [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
+    }
   } finally {
     [IO.File]::Delete($claimed)
-  }
-  $line = $null
-  $cursor = $null
-  [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
-  if ($null -ne $state.line) {
-    [Microsoft.PowerShell.PSConsoleReadLine]::Replace(0, $line.Length, $state.line)
-    $line = $state.line
-  }
-  $target = if ($state.cursor -lt 0) { $line.Length } else { [Math]::Min($state.cursor, $line.Length) }
-  [Microsoft.PowerShell.PSConsoleReadLine]::SetCursorPosition($target)
-  if ($state.execute) {
-    [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
   }
 }
 

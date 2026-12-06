@@ -270,8 +270,10 @@ T["the overlay holds the shell's text and counts UTF-16 like PSReadLine"] = func
   child.type_keys("<Esc>", "F", "い", "x")
   wait_overlay("echo 😀あう")
   child.type_keys("<Esc>", "i", "Z")
-  -- Asks PSReadLine: after a Replace, ConPTY may draw the emoji as "??" until the line is redrawn.
-  wait('require("noren").list()[1]:query().line == "echo 😀あZう"', "the shell's line: echo 😀あZう")
+  wait('vim.bo.buftype == "terminal" and vim.api.nvim_get_current_line():find("Z", 1, true)', "Z in the shell")
+  -- Then ask PSReadLine: after a Replace, ConPTY may draw the emoji as "??" until the line is
+  -- redrawn. (Asking while `i` still waits for the shell would put two keys in flight.)
+  eq(child.lua_get('require("noren").list()[1]:query().line'), "echo 😀あZう")
 end
 
 T["OSC 7 follows the shell's directory with :lcd"] = function()

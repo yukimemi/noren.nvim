@@ -262,21 +262,22 @@ function Term:query()
 end
 
 --- Replace the shell's command line (nil: keep it) and move its cursor to `cursor`
---- (UTF-16 index; -1: end of line). Execute in the shell handler only after replacement.
+--- (UTF-16 index; -1: end of line); `execute` runs it once replaced. Returns when the shell
+--- is done with it: pwsh on Unix garbles a key that arrives while a handler runs.
 ---@param line string?
 ---@param cursor integer
 ---@param execute boolean?
 function Term:apply(line, cursor, execute)
   local id = self:queue("apply", { line = line == nil and vim.NIL or line, cursor = cursor, execute = execute }, APPLY)
   local path = vim.fs.joinpath(self.io, "apply-" .. id .. ".json")
-  if not vim.wait(self.config.query_timeout, function()
-    return not vim.uv.fs_stat(path)
-  end, 5) then
-    -- The shell claims requests by moving them out of the queue. If we can remove
-    -- this one, it was not claimed and must never be picked up by a later key.
-    if os.remove(path) or vim.uv.fs_stat(path) then
-      error("the shell did not consume the apply request")
-    end
+  local claimed = path .. ".claimed"
+  local done = vim.wait(self.config.query_timeout, function()
+    return not vim.uv.fs_stat(path) and not vim.uv.fs_stat(claimed)
+  end, 5)
+  -- The shell claims a request by renaming it. One still in place was never taken: remove
+  -- it so a later key cannot pick it up.
+  if not done and os.remove(path) then
+    error("the shell did not take the request")
   end
 end
 
