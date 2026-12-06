@@ -78,13 +78,13 @@ T["Esc leaves Terminal mode only while the shell waits at the prompt"] = functio
 
   child.type_keys("i")
   eq(child.api.nvim_get_mode().mode, "t")
-  type_text("Start-Sleep 30")
+  -- Ends on its own: CI runners may start processes that ignore Ctrl-C.
+  type_text("Start-Sleep 3")
   child.type_keys("<CR>")
   wait('not require("noren").list()[1].at_prompt', "the command to start")
   child.type_keys("<Esc>")
   eq(child.api.nvim_get_mode().mode, "t")
-  child.type_keys("<C-c>")
-  wait('require("noren").list()[1].at_prompt', "the prompt after Ctrl-C")
+  wait('require("noren").list()[1].at_prompt', "the prompt after the command")
 end
 
 T["a prompt repainted while typing (InvokePrompt) keeps the prompt state"] = function()
