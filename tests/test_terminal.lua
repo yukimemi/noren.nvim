@@ -245,9 +245,11 @@ S["the overlay holds the shell's text and cursor in the shell's own unit"] = fun
   wait_overlay("echo 😀あう")
   child.type_keys("<Esc>")
   wait('vim.bo.buftype == "terminal"', "the terminal")
-  -- On う: UTF-16 index 8 in PSReadLine (😀 is two units), character index 7 in bash / zsh.
+  -- On う, after "echo 😀あ": index 8 in UTF-16 (PSReadLine; 😀 is two units), 7 in characters
+  -- (zsh, bash 5+), 12 in bytes (bash 4.4).
   local state = child.lua_get('require("noren").list()[1]:query()')
-  eq(state, { line = "echo 😀あう", cursor = shell == "pwsh" and 8 or 7 })
+  local unit = child.lua_get('require("noren").list()[1].unit')
+  eq(state, { line = "echo 😀あう", cursor = ({ ["utf-16"] = 8, ["utf-32"] = 7, ["utf-8"] = 12 })[unit] })
 end
 
 S["OSC 7 follows the shell's directory with :lcd, spaces and Japanese included"] = function(shell)
