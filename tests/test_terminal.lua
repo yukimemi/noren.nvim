@@ -49,6 +49,11 @@ local function skip_unless(shell)
     if tonumber(version) < 404 then
       MiniTest.skip("noren needs bash 4.4 or newer, found " .. vim.trim(version))
     end
+  elseif shell == "fish" then
+    local version = vim.fn.system({ "fish", "--version" }):match("(%d+%.%d+%.%d+)")
+    if not version or vim.version.lt(version, "4.3.0") then
+      MiniTest.skip("noren needs fish 4.3 or newer, found " .. tostring(version))
+    end
   end
 end
 
@@ -58,9 +63,9 @@ end
 --- written to the user's file; `opts.before` runs before noren's integration loads, `opts.after`
 --- once it has switched PSReadLine to Emacs mode (which resets key handlers).
 ---
---- bash / zsh: an empty HOME whose rc turns on vi mode (noren must win over it) and sets the
---- prompt, so the rc must have been sourced.
----@param shell "pwsh"|"bash"|"zsh"
+--- bash / zsh / fish: an empty HOME whose rc turns on vi mode (noren must win over it)
+--- and sets the prompt, so the rc must have been sourced.
+---@param shell "pwsh"|"bash"|"zsh"|"fish"
 ---@param opts? { prompt: string?, before: string?, after: string? }
 local function open(shell, opts)
   opts = opts or {}
@@ -86,10 +91,21 @@ local function open(shell, opts)
   else
     local home = child.fn.tempname()
     child.fn.mkdir(home, "p")
-    local rc = shell == "bash" and { ".bashrc", "set -o vi", "PS1='%s'" } or { ".zshrc", "bindkey -v", "PROMPT='%s'" }
-    child.fn.writefile({ rc[2], rc[3]:format(prompt) }, vim.fs.joinpath(home, rc[1]))
-    if shell == "bash" then
-      child.fn.writefile({ "PROMPT_COMMAND='history -a;'" }, vim.fs.joinpath(home, rc[1]), "a")
+    if shell == "fish" then
+      local config = vim.fs.joinpath(home, "fish")
+      child.fn.mkdir(config, "p")
+      child.fn.writefile({
+        "fish_vi_key_bindings",
+        "set -g fish_history ''",
+        ("function fish_prompt; printf '%s'; end"):format(prompt),
+      }, vim.fs.joinpath(config, "config.fish"))
+      child.lua("vim.env.XDG_CONFIG_HOME = ...; vim.env.XDG_DATA_HOME = ...", { home })
+    else
+      local rc = shell == "bash" and { ".bashrc", "set -o vi", "PS1='%s'" } or { ".zshrc", "bindkey -v", "PROMPT='%s'" }
+      child.fn.writefile({ rc[2], rc[3]:format(prompt) }, vim.fs.joinpath(home, rc[1]))
+      if shell == "bash" then
+        child.fn.writefile({ "PROMPT_COMMAND='history -a;'" }, vim.fs.joinpath(home, rc[1]), "a")
+      end
     end
     child.lua(
       "vim.env.HOME = ...; vim.env.ZDOTDIR = nil; vim.env.LC_ALL = select(2, ...)",
@@ -132,10 +148,11 @@ local commands = {
   pwsh = { sleep = "Start-Sleep 3", cd = "Set-Location '%s'" },
   bash = { sleep = "sleep 3", cd = "cd '%s'" },
   zsh = { sleep = "sleep 3", cd = "cd '%s'" },
+  fish = { sleep = "sleep 3", cd = "cd '%s'" },
 }
 
 -- Every shell noren integrates with goes through the same cases.
-T["shell"] = MiniTest.new_set({ parametrize = { { "pwsh" }, { "bash" }, { "zsh" } } })
+T["shell"] = MiniTest.new_set({ parametrize = { { "pwsh" }, { "bash" }, { "zsh" }, { "fish" } } })
 local S = T["shell"]
 
 S["Esc leaves Terminal mode only while the shell waits at the prompt"] = function(shell)
@@ -246,7 +263,7 @@ S["the overlay holds the shell's text and cursor in the shell's own unit"] = fun
   child.type_keys("<Esc>")
   wait('vim.bo.buftype == "terminal"', "the terminal")
   -- On う, after "echo 😀あ": index 8 in UTF-16 (PSReadLine; 😀 is two units), 7 in characters
-  -- (zsh, bash 5+), 12 in bytes (bash 4.4).
+  -- (zsh, fish, bash 5+), 12 in bytes (bash 4.4).
   local state = child.lua_get('require("noren").list()[1]:query()')
   local unit = child.lua_get('require("noren").list()[1].unit')
   eq(state, { line = "echo 😀あう", cursor = ({ ["utf-16"] = 8, ["utf-32"] = 7, ["utf-8"] = 12 })[unit] })
@@ -269,6 +286,18 @@ S["exit closes the terminal"] = function(shell)
   child.type_keys("<CR>")
   wait(("not vim.api.nvim_buf_is_valid(%d)"):format(buf), "the buffer to be wiped")
   eq(child.lua_get('#require("noren").list()'), 0)
+end
+
+T["fish preserves empty and multiline buffers in the editor protocol"] = function()
+  open("fish")
+  child.lua([[
+    local term = require("noren").list()[1]
+    local expected = "echo 'a\n日本'\n"
+    term:apply(expected, -1)
+    assert(vim.deep_equal(term:query(), { line = expected, cursor = vim.str_utfindex(expected, "utf-32") }))
+    term:apply("", -1)
+    assert(vim.deep_equal(term:query(), { line = "", cursor = 0 }))
+  ]])
 end
 
 T["toggle hides and restores the same shell"] = function()

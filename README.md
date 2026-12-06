@@ -15,7 +15,7 @@ A small terminal for Neovim that replaces your shell's vi mode with Neovim's own
 - The terminal's windows `:lcd` to the shell's current directory.
 
 The shell tells Neovim where the prompt is with [OSC 133](https://gitlab.freedesktop.org/Per_Bothner/specifications/blob/master/proposals/semantic-prompts.md)
-and where it is with OSC 7. noren ships that integration for PowerShell, bash and zsh and loads it for you.
+and where it is with OSC 7. noren ships that integration for PowerShell, bash, zsh and fish and loads it for you.
 
 ## Requirements
 
@@ -24,9 +24,10 @@ and where it is with OSC 7. noren ships that integration for PowerShell, bash an
   - PowerShell (`pwsh` 7 or Windows PowerShell 5.1) with PSReadLine
   - bash 4.4 or newer (macOS's `/bin/bash` 3.2 is too old; Homebrew's is fine)
   - zsh 5.3 or newer
+  - fish 4.3 or newer (uses fish's native prompt-end marker)
 
   Other shells run, but without them unless they emit the sequences themselves (see [Other shells](#other-shells)).
-  bash and zsh are tested on Linux and macOS.
+  bash, zsh and fish are supported on Linux and macOS.
 
 ## Install
 
@@ -102,6 +103,7 @@ only. Your files are untouched: the same shell in any other terminal keeps vi mo
 | pwsh | `-NoExit -Command ". '<noren>/shell/noren.ps1'"`, after your profile |
 | bash | `--rcfile <noren>/shell/noren.bash -i`, which sources `/etc/bash.bashrc` and `~/.bashrc` first |
 | zsh | `ZDOTDIR=<noren>/shell/zsh`, whose `.zshenv` restores your `ZDOTDIR`; zsh then reads your own files, and noren finishes setting up at the first prompt |
+| fish | `--features=mark-prompt --init-command "source '<noren>/shell/noren.fish'"`, after your `config.fish` |
 
 Key bindings your startup files make for vi mode are not active in noren's terminal. noren also sets `NOREN=1` in the
 shell's environment, so they can tell where they run:
@@ -116,6 +118,12 @@ if (-not $env:NOREN) {
 [ -n "$NOREN" ] || set -o vi   # bash; zsh: [[ -n $NOREN ]] || bindkey -v
 ```
 
+```fish
+if not set -q NOREN
+    fish_vi_key_bindings
+end
+```
+
 ## Other shells
 
 Any shell gets `<Esc>` and the directory following when it emits, around its command line:
@@ -125,7 +133,7 @@ Any shell gets `<Esc>` and the directory following when it emits, around its com
 
 and has its own line editing in Emacs mode while `$NOREN` is set. Set `shell` to its executable. Moving the shell
 cursor and the overlay also need handlers that read and replace the command line; `shell/noren.ps1` describes the
-protocol, and `shell/noren.bash` / `shell/noren.zsh` are short examples of it. Without them `i` / `a` / `I` / `A`
+protocol, and the integrations in `shell/` are examples of it. Without them `i` / `a` / `I` / `A`
 just enter Terminal mode.
 
 ## Configuration
@@ -133,7 +141,7 @@ just enter Terminal mode.
 ```lua
 require("noren").setup({
   shell = nil,              -- executable or argv; nil = { "pwsh", "-NoLogo" } when pwsh is on PATH, else 'shell'
-  shell_integration = true, -- load noren's integration into pwsh / powershell / bash / zsh
+  shell_integration = true, -- load noren's integration into pwsh / powershell / bash / zsh / fish
   layout = "float",         -- "float", or an Ex command that opens a window, e.g. "botright 15split"
   float = { width = 0.8, height = 0.8, border = "rounded" },
   start_insert = true,      -- enter Terminal mode when the terminal is opened or focused
@@ -146,8 +154,8 @@ require("noren").setup({
 
 ## Limitations
 
-- Positions are counted on the command line's screen rows. On a command line spanning several lines (PSReadLine's
-  `>>` continuation, bash's and zsh's `>` one), `i` / `a` and the editing keys work on the first line only;
+- Positions are counted on the command line's screen rows. On a command line spanning several logical lines
+  (PSReadLine's `>>` continuation, for example), `i` / `a` and the editing keys work on the first line only;
   elsewhere they do what they normally do.
 - noren binds `Ctrl+Shift+F11` and `Ctrl+Shift+F12` in the shell's line editor to exchange the command line.
 
