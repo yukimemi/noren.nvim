@@ -6,11 +6,11 @@
 #   - marks the prompt with OSC 133 (A: prompt start, B: input start,
 #     C: command start) so Neovim knows whether the shell is waiting for input,
 #   - reports the current directory with OSC 7,
-#   - lets Neovim read and replace the command line: Ctrl+Shift+F11 answers
-#     OSC 1337;noren-state;<base64 of UTF-8 JSON { line, cursor }>; Ctrl+Shift+F12
-#     applies the oldest { line, cursor } file queued in the $env:NOREN_IO directory
-#     (line null: cursor only, cursor -1: end of line). Cursors are UTF-16 indexes,
-#     as PSReadLine counts.
+#   - Ctrl+Shift+F11 consumes the oldest query-*.json and answers
+#     OSC 1337;noren-state;<base64 of UTF-8 JSON { id, line, cursor }>;
+#     Ctrl+Shift+F12 consumes the oldest apply-*.json { line, cursor, execute }
+#     in $env:NOREN_IO (line null: cursor only, cursor -1: end of line).
+#     Cursors are UTF-16 indexes; execute accepts the successfully replaced line.
 
 if (-not (Get-Module PSReadLine)) {
   return
@@ -19,17 +19,24 @@ if (-not (Get-Module PSReadLine)) {
 Set-PSReadLineOption -EditMode Emacs
 
 Set-PSReadLineKeyHandler -Chord Ctrl+Shift+F11 -Description 'noren: report the command line' -ScriptBlock {
+  $file = [IO.Directory]::GetFiles($env:NOREN_IO, 'query-*.json') | Sort-Object | Select-Object -First 1
+  if (-not $file) {
+    return
+  }
+  $id = [IO.Path]::GetFileNameWithoutExtension($file).Substring(6)
+  [IO.File]::Delete($file)
   $line = $null
   $cursor = $null
   [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
-  $json = ConvertTo-Json -Compress -InputObject @{ line = $line; cursor = $cursor }
+  $json = ConvertTo-Json -Compress -InputObject @{ id = $id; line = $line; cursor = $cursor }
   $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
   [Console]::Write("$([char]27)]1337;noren-state;$payload$([char]7)")
 }
 
 Set-PSReadLineKeyHandler -Chord Ctrl+Shift+F12 -Description 'noren: replace the command line' -ScriptBlock {
   # Oldest first: names are zero-padded counters. Each press takes exactly one file.
-  $file = [IO.Directory]::GetFiles($env:NOREN_IO, '*.json') | Sort-Object | Select-Object -First 1
+  $ErrorActionPreference = 'Stop'
+  $file = [IO.Directory]::GetFiles($env:NOREN_IO, 'apply-*.json') | Sort-Object | Select-Object -First 1
   if (-not $file) {
     return
   }
@@ -44,6 +51,9 @@ Set-PSReadLineKeyHandler -Chord Ctrl+Shift+F12 -Description 'noren: replace the 
   }
   $target = if ($state.cursor -lt 0) { $line.Length } else { [Math]::Min($state.cursor, $line.Length) }
   [Microsoft.PowerShell.PSConsoleReadLine]::SetCursorPosition($target)
+  if ($state.execute) {
+    [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
+  }
 }
 
 $global:__NorenPrompt = $function:prompt

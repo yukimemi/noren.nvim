@@ -210,6 +210,66 @@ T["<CR> in the overlay runs the edited command"] = function()
   wait('require("noren").list()[1].at_prompt', "the next prompt")
 end
 
+T["a failed queue write keeps the overlay and does not execute the old command"] = function()
+  open()
+  type_text("echo abcd")
+  wait_line_ends("echo abcd")
+  child.type_keys("<Esc>", "F", "b", "x")
+  wait_overlay("echo acd")
+  child.lua([[
+    local term = require("noren").list()[1]
+    vim.fn.delete(term.io, "rf")
+  ]])
+  child.type_keys("<CR>")
+  wait_overlay("echo acd")
+  child.lua([[
+    local term = require("noren").list()[1]
+    vim.fn.mkdir(term.io, "p")
+    assert(term:query().line == "echo abcd")
+  ]])
+  child.type_keys("<CR>")
+  wait('vim.tbl_contains(vim.api.nvim_buf_get_lines(0, 0, -1, false), "acd")', "the command's output")
+end
+
+T["a late query answer does not satisfy the next query"] = function()
+  child.lua([[
+    local term = require("noren.term").new({ query_timeout = 30 })
+    local function answer(id, line)
+      local payload = vim.base64.encode(vim.json.encode({ id = id, line = line, cursor = 0 }))
+      term:on_request("\27]1337;noren-state;" .. payload, { 1, 0 })
+    end
+    term.queue = function(self)
+      self.request_id = self.request_id + 1
+      return tostring(self.request_id)
+    end
+    assert(term:query() == nil)
+    vim.defer_fn(function() answer("1", "old") end, 1)
+    vim.defer_fn(function() answer("2", "new") end, 10)
+    assert(term:query().line == "new")
+    vim.fn.delete(term.io, "rf")
+  ]])
+end
+
+T["failed writes and flushes never publish apply requests"] = function()
+  child.lua([[
+    local term = require("noren.term").new({})
+    local open = io.open
+    for _, failure in ipairs({ "write", "close" }) do
+      io.open = function()
+        return {
+          write = function() if failure == "write" then return nil, "write failed" end return true end,
+          close = function() if failure == "close" then return nil, "close failed" end return true end,
+        }
+      end
+      local ok, err = pcall(term.apply, term, "echo edited", 0, true)
+      io.open = open
+      assert(not ok and tostring(err):find(failure .. " failed", 1, true))
+      assert(#vim.fn.globpath(term.io, "*.json", false, true) == 0)
+    end
+    vim.fn.delete(term.io, "rf")
+  ]])
+end
+
 T["the overlay holds the shell's text and counts UTF-16 like PSReadLine"] = function()
   open()
   type_text("echo 😀あいう")

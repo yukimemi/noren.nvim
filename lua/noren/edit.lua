@@ -76,18 +76,28 @@ function M.open(term, line, index, keys)
   api.nvim_win_set_cursor(win, { position(lines, index) })
 
   local done = false
-  ---@param how "insert"|"normal"|"execute"|"leave"
+  ---@param how "insert"|"normal"|"execute"|"leave"|"discard"
   local function finish(how)
     if done then
       return
     end
-    done = true
     local text = api.nvim_buf_get_lines(buf, 0, -1, false)
     local cursor = api.nvim_win_get_cursor(win)
-    term:apply(table.concat(text, "\n"), utf16_index(text, cursor[1], cursor[2]))
-    if how == "execute" then
-      api.nvim_chan_send(term.chan, "\r")
+    if how ~= "discard" then
+      local ok, err =
+        pcall(term.apply, term, table.concat(text, "\n"), utf16_index(text, cursor[1], cursor[2]), how == "execute")
+      if not ok then
+        vim.notify(
+          "noren: could not queue the edit: " .. tostring(err) .. " (retry or <C-c> to discard)",
+          vim.log.levels.WARN
+        )
+        if how == "insert" then
+          vim.cmd.stopinsert()
+        end
+        return
+      end
     end
+    done = true
     vim.schedule(function()
       if how ~= "leave" and api.nvim_win_is_valid(term_win) then
         api.nvim_set_current_win(term_win)
@@ -97,7 +107,7 @@ function M.open(term, line, index, keys)
       end
       if how == "insert" or how == "execute" then
         vim.cmd.startinsert()
-      elseif how == "normal" then
+      elseif how == "normal" or how == "discard" then
         vim.cmd.stopinsert()
       end
     end)
@@ -131,6 +141,9 @@ function M.open(term, line, index, keys)
   vim.keymap.set("n", "<Esc>", function()
     finish("normal")
   end, { buffer = buf, desc = "noren: put the edited command line back into the shell" })
+  vim.keymap.set("n", "<C-c>", function()
+    finish("discard")
+  end, { buffer = buf, desc = "noren: discard the edited command line" })
 
   -- Ahead of keys typed meanwhile (the motion after an operator): they belong after it.
   api.nvim_feedkeys(keys, "in", false)

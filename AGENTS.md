@@ -378,11 +378,13 @@ fails every night and no template update ever reaches the repo.
 - **The Lua side and `shell/noren.ps1` share a protocol with no compiler in between.**
   `lua/noren/term.lua` (`Term:on_request`) reads `OSC 133;A` (prompt start), `OSC 133;B`
   (input start, sets `at_prompt`), `OSC 133;C` (command accepted, clears it), `OSC 7`,
-  `OSC 1337;noren-ready` (integration loaded) and `OSC 1337;noren-state` (command line
-  written). `QUERY` / `APPLY` in `term.lua` are the escape sequences of the
-  `Ctrl+Shift+F11` / `Ctrl+Shift+F12` handlers; the JSON in `$env:NOREN_IO` is
-  `{ line, cursor }` with `cursor` a **UTF-16** index (PSReadLine's). Change both files
-  together; the README's "Other shells" section lists the same contract.
+  `OSC 1337;noren-ready` (integration loaded) and `OSC 1337;noren-state` (query answer).
+  `QUERY` / `APPLY` in `term.lua` are the escape sequences of the
+  `Ctrl+Shift+F11` / `Ctrl+Shift+F12` handlers. In `$env:NOREN_IO`, the shell consumes
+  `query-<id>.json` and reports `{ id, line, cursor }`, or consumes
+  `apply-<id>.json` with `{ line, cursor, execute }`. `cursor` is a **UTF-16** index
+  (PSReadLine's). `execute` accepts the line only after successful replacement.
+  Change both files together.
 - `TermRequest`'s `cursor` column is a **screen cell**, `nvim_win_get_cursor` is a
   **byte**. `input_start` keeps the cell; convert with `cell_to_byte` before comparing.
 - `OSC 133;A` must not be emitted on `[PSConsoleReadLine]::InvokePrompt()` repaints

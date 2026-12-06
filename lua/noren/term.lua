@@ -4,13 +4,13 @@ local api = vim.api
 ---@field buf integer
 ---@field chan integer?
 ---@field config table
----@field io string directory of queued command lines for the shell to apply, one file per APPLY
----@field applied integer number of files queued in `io`
+---@field io string directory of queued requests for the shell
+---@field request_id integer number of requests queued in `io`
 ---@field integrated boolean noren's shell integration is loaded (OSC 1337;noren-ready)
 ---@field at_prompt boolean shell is waiting for input (between OSC 133 B and C)
 ---@field input_start integer[]? row (1-indexed) and screen cell (0-indexed) where the command line starts (OSC 133 B)
----@field state_seq integer number of OSC 1337;noren-state answers received
----@field state { line: string, cursor: integer }? the latest answer
+---@field pending_query string? ID of the query currently awaiting an answer
+---@field state { line: string, cursor: integer }? the matching answer
 ---@field cwd string? last directory reported with OSC 7
 local Term = {}
 Term.__index = Term
@@ -49,9 +49,8 @@ function Term.new(config)
     config = config,
     at_prompt = false,
     integrated = false,
-    state_seq = 0,
     io = vim.fn.tempname(),
-    applied = 0,
+    request_id = 0,
   }, Term)
   vim.fn.mkdir(self.io, "p")
   self.buf = api.nvim_create_buf(false, false)
@@ -205,8 +204,10 @@ function Term:on_request(seq, cursor)
   if noren == "ready" then
     self.integrated = true
   elseif noren == "state" then
-    self.state = vim.json.decode(vim.base64.decode(payload))
-    self.state_seq = self.state_seq + 1
+    local state = vim.json.decode(vim.base64.decode(payload))
+    if self.pending_query and state.id == self.pending_query then
+      self.state = state
+    end
   end
   local uri = seq:match("^\27%]7;(.*)$")
   if uri then
@@ -230,34 +231,50 @@ function Term:sync_cwd()
   end
 end
 
+--- Publish a complete request before notifying the shell.
+function Term:queue(kind, request, key)
+  self.request_id = self.request_id + 1
+  local id = ("%010d"):format(self.request_id)
+  local name = vim.fs.joinpath(self.io, kind .. "-" .. id)
+  local file = assert(io.open(name .. ".tmp", "wb"))
+  local written, write_error = file:write(vim.json.encode(request))
+  local closed, close_error = file:close()
+  if not written or not closed then
+    os.remove(name .. ".tmp")
+    error(write_error or close_error)
+  end
+  assert(os.rename(name .. ".tmp", name .. ".json"))
+  local ok, err = pcall(api.nvim_chan_send, self.chan, key)
+  if not ok then
+    os.remove(name .. ".json")
+    error(err)
+  end
+  return id
+end
+
 --- Read the shell's command line and cursor (a UTF-16 index).
 ---@return { line: string, cursor: integer }?
 function Term:query()
-  local seq = self.state_seq
-  api.nvim_chan_send(self.chan, QUERY)
-  if not vim.wait(self.config.query_timeout, function()
-    return self.state_seq > seq
-  end, 5) then
+  self.state = nil
+  local ok, id = pcall(self.queue, self, "query", {}, QUERY)
+  if not ok then
     return nil
   end
+  self.pending_query = id
+  vim.wait(self.config.query_timeout, function()
+    return self.state ~= nil
+  end, 5)
+  self.pending_query = nil
   return self.state
 end
 
 --- Replace the shell's command line (nil: keep it) and move its cursor to `cursor`
---- (UTF-16 index; -1: end of line).
----
---- Each call queues its own file, renamed into place once complete, and the shell's APPLY
---- handler takes the oldest: back-to-back calls cannot overwrite one the shell has not read.
+--- (UTF-16 index; -1: end of line). Execute in the shell handler only after replacement.
 ---@param line string?
 ---@param cursor integer
-function Term:apply(line, cursor)
-  self.applied = self.applied + 1
-  local name = vim.fs.joinpath(self.io, ("%010d"):format(self.applied))
-  local file = assert(io.open(name .. ".tmp", "wb"))
-  file:write(vim.json.encode({ line = line == nil and vim.NIL or line, cursor = cursor }))
-  file:close()
-  assert(os.rename(name .. ".tmp", name .. ".json"))
-  api.nvim_chan_send(self.chan, APPLY)
+---@param execute boolean?
+function Term:apply(line, cursor, execute)
+  self:queue("apply", { line = line == nil and vim.NIL or line, cursor = cursor, execute = execute }, APPLY)
 end
 
 --- Byte column of screen cell `cells` in `line` (TermRequest reports cursors in cells).
