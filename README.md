@@ -15,13 +15,18 @@ A small terminal for Neovim that replaces your shell's vi mode with Neovim's own
 - The terminal's windows `:lcd` to the shell's current directory.
 
 The shell tells Neovim where the prompt is with [OSC 133](https://gitlab.freedesktop.org/Per_Bothner/specifications/blob/master/proposals/semantic-prompts.md)
-and where it is with OSC 7. noren ships that integration for PowerShell and loads it for you.
+and where it is with OSC 7. noren ships that integration for PowerShell, bash and zsh and loads it for you.
 
 ## Requirements
 
 - Neovim >= 0.11
-- PowerShell (`pwsh` 7 or Windows PowerShell 5.1) with PSReadLine for the integration. Other shells run, but without
-  the features above unless they emit the sequences themselves (see [Other shells](#other-shells)).
+- One of these shells for the features above:
+  - PowerShell (`pwsh` 7 or Windows PowerShell 5.1) with PSReadLine
+  - bash 4.4 or newer (macOS's `/bin/bash` 3.2 is too old; Homebrew's is fine)
+  - zsh 5.3 or newer
+
+  Other shells run, but without them unless they emit the sequences themselves (see [Other shells](#other-shells)).
+  bash and zsh are tested on Linux and macOS.
 
 ## Install
 
@@ -84,20 +89,31 @@ mappings all work. The text goes back to the shell (`PSConsoleReadLine::Replace`
 `<C-c>` in the overlay discards the edit and leaves the shell's line as it was. If the shell does not take the text
 within `query_timeout`, the overlay stays open with a warning, so the edit is not lost.
 
-The text comes from PSReadLine, not from the screen, so the gray inline prediction never ends up in it.
+The text comes from the shell's line editor, not from the screen, so a gray inline prediction or autosuggestion never
+ends up in it.
 
 ## Your shell keeps its vi mode elsewhere
 
-noren starts `pwsh` with `-NoExit -Command ". '<noren>/shell/noren.ps1'"`, so the integration runs after your profile and
-switches PSReadLine to Emacs mode for this terminal only. Your profile is untouched: pwsh in any other terminal keeps
-vi mode. Key handlers your profile binds for vi mode are not active in noren's terminal.
+noren loads its integration after your own startup files and switches the line editor to Emacs mode for this terminal
+only. Your files are untouched: the same shell in any other terminal keeps vi mode.
 
-noren also sets `NOREN=1` in the shell's environment, so a profile can tell where it runs:
+| Shell | How noren starts it |
+| --- | --- |
+| pwsh | `-NoExit -Command ". '<noren>/shell/noren.ps1'"`, after your profile |
+| bash | `--rcfile <noren>/shell/noren.bash -i`, which sources `/etc/bash.bashrc` and `~/.bashrc` first |
+| zsh | `ZDOTDIR=<noren>/shell/zsh`, whose `.zshenv` restores your `ZDOTDIR`; zsh then reads your own files, and noren finishes setting up at the first prompt |
+
+Key bindings your startup files make for vi mode are not active in noren's terminal. noren also sets `NOREN=1` in the
+shell's environment, so they can tell where they run:
 
 ```powershell
 if (-not $env:NOREN) {
   Set-PSReadLineOption -EditMode Vi
 }
+```
+
+```sh
+[ -n "$NOREN" ] || set -o vi   # bash; zsh: [[ -n $NOREN ]] || bindkey -v
 ```
 
 ## Other shells
@@ -108,15 +124,16 @@ Any shell gets `<Esc>` and the directory following when it emits, around its com
 - `OSC 7 ; file://<host><path>` with the current directory
 
 and has its own line editing in Emacs mode while `$NOREN` is set. Set `shell` to its executable. Moving the shell
-cursor and the overlay need noren's own handlers for reading and replacing the command line, which exist for
-PowerShell only (`shell/noren.ps1`); elsewhere `i` / `a` / `I` / `A` just enter Terminal mode.
+cursor and the overlay also need handlers that read and replace the command line; `shell/noren.ps1` describes the
+protocol, and `shell/noren.bash` / `shell/noren.zsh` are short examples of it. Without them `i` / `a` / `I` / `A`
+just enter Terminal mode.
 
 ## Configuration
 
 ```lua
 require("noren").setup({
   shell = nil,              -- executable or argv; nil = { "pwsh", "-NoLogo" } when pwsh is on PATH, else 'shell'
-  shell_integration = true, -- load noren's integration into pwsh / powershell
+  shell_integration = true, -- load noren's integration into pwsh / powershell / bash / zsh
   layout = "float",         -- "float", or an Ex command that opens a window, e.g. "botright 15split"
   float = { width = 0.8, height = 0.8, border = "rounded" },
   start_insert = true,      -- enter Terminal mode when the terminal is opened or focused
@@ -130,9 +147,9 @@ require("noren").setup({
 ## Limitations
 
 - Positions are counted on the command line's screen rows. On a command line spanning several lines (PSReadLine's
-  `>>` continuation), `i` / `a` and the editing keys work on the first line only; elsewhere they do what they
-  normally do.
-- noren binds `Ctrl+Shift+F11` and `Ctrl+Shift+F12` in PSReadLine to exchange the command line.
+  `>>` continuation, bash's and zsh's `>` one), `i` / `a` and the editing keys work on the first line only;
+  elsewhere they do what they normally do.
+- noren binds `Ctrl+Shift+F11` and `Ctrl+Shift+F12` in the shell's line editor to exchange the command line.
 
 ## Lua API
 

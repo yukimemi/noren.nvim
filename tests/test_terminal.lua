@@ -37,28 +37,65 @@ local function wait(expr, what)
   error("timed out waiting for " .. what)
 end
 
--- No profile, no predictions (their ghost text would trail the typed text), no history written
--- to the user's file. `before` runs before noren's integration loads; by default it sets a
--- short prompt, so command lines do not wrap with long checkout paths. `after` runs once
--- the integration has switched PSReadLine to Emacs mode, which resets key handlers.
-local function open(before, after)
-  local script = child.lua_get('require("noren.shell").pwsh_script'):gsub("'", "''")
-  child.lua('require("noren").setup({ shell = ..., shell_integration = false })', {
-    {
-      "pwsh",
-      "-NoLogo",
-      "-NoProfile",
-      "-NoExit",
-      "-Command",
-      ("Set-PSReadLineOption -PredictionSource None -HistorySaveStyle SaveNothing; %s; . '%s'; %s"):format(
-        before or "function global:prompt { 'PS> ' }",
-        script,
-        after or ""
-      ),
-    },
-  })
+local function skip_unless(shell)
+  if shell ~= "pwsh" and vim.fn.has("win32") == 1 then
+    MiniTest.skip(shell .. " integration is not tested on Windows")
+  end
+  if vim.fn.executable(shell) == 0 then
+    MiniTest.skip(shell .. " is not installed")
+  end
+  if shell == "bash" then
+    local version = vim.fn.system({ "bash", "-c", "echo $((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))" })
+    if tonumber(version) < 404 then
+      MiniTest.skip("noren needs bash 4.4 or newer, found " .. vim.trim(version))
+    end
+  end
+end
+
+--- Start a terminal running `shell` and wait for its first prompt.
+---
+--- pwsh: no profile, no predictions (their ghost text would trail the typed text), no history
+--- written to the user's file; `opts.before` runs before noren's integration loads, `opts.after`
+--- once it has switched PSReadLine to Emacs mode (which resets key handlers).
+---
+--- bash / zsh: an empty HOME whose rc turns on vi mode (noren must win over it) and sets the
+--- prompt, so the rc must have been sourced.
+---@param shell "pwsh"|"bash"|"zsh"
+---@param opts? { prompt: string?, before: string?, after: string? }
+local function open(shell, opts)
+  opts = opts or {}
+  skip_unless(shell)
+  -- Short, so command lines do not wrap with long checkout paths.
+  local prompt = opts.prompt or "PS> "
+  if shell == "pwsh" then
+    local script = child.lua_get('require("noren.shell").pwsh_script'):gsub("'", "''")
+    child.lua('require("noren").setup({ shell = ..., shell_integration = false })', {
+      {
+        "pwsh",
+        "-NoLogo",
+        "-NoProfile",
+        "-NoExit",
+        "-Command",
+        ("Set-PSReadLineOption -PredictionSource None -HistorySaveStyle SaveNothing; %s; . '%s'; %s"):format(
+          opts.before or ("function global:prompt { '%s' }"):format(prompt),
+          script,
+          opts.after or ""
+        ),
+      },
+    })
+  else
+    local home = child.fn.tempname()
+    child.fn.mkdir(home, "p")
+    local rc = shell == "bash" and { ".bashrc", "set -o vi", "PS1='%s'" } or { ".zshrc", "bindkey -v", "PROMPT='%s'" }
+    child.fn.writefile({ rc[2], rc[3]:format(prompt) }, vim.fs.joinpath(home, rc[1]))
+    child.lua(
+      "vim.env.HOME = ...; vim.env.ZDOTDIR = nil; vim.env.LC_ALL = select(2, ...)",
+      { home, vim.fn.has("mac") == 1 and "en_US.UTF-8" or "C.UTF-8" }
+    )
+    child.lua('require("noren").setup({ shell = ... })', { shell })
+  end
   child.lua('require("noren").open()')
-  wait('require("noren").list()[1].at_prompt', "the prompt")
+  wait('require("noren").list()[1].at_prompt and require("noren").list()[1].integrated', "the prompt")
 end
 
 -- Rows are joined without separators, so a command line that soft-wraps reads as one line.
@@ -79,8 +116,27 @@ local function real(path)
   return vim.fs.normalize(child.lua_get("vim.uv.fs_realpath(...)", { path }))
 end
 
-T["Esc leaves Terminal mode only while the shell waits at the prompt"] = function()
-  open()
+local function overlay_open()
+  return child.lua_get("vim.bo.buftype") == "nofile"
+end
+
+-- The editing keys wait for the shell's answer before the overlay opens.
+local function wait_overlay(line)
+  wait(("vim.bo.buftype == 'nofile' and vim.api.nvim_get_current_line() == %q"):format(line), "the overlay: " .. line)
+end
+
+local commands = {
+  pwsh = { sleep = "Start-Sleep 3", cd = "Set-Location '%s'" },
+  bash = { sleep = "sleep 3", cd = "cd '%s'" },
+  zsh = { sleep = "sleep 3", cd = "cd '%s'" },
+}
+
+-- Every shell noren integrates with goes through the same cases.
+T["shell"] = MiniTest.new_set({ parametrize = { { "pwsh" }, { "bash" }, { "zsh" } } })
+local S = T["shell"]
+
+S["Esc leaves Terminal mode only while the shell waits at the prompt"] = function(shell)
+  open(shell)
   eq(child.api.nvim_get_mode().mode, "t")
   child.type_keys("<Esc>")
   eq(child.api.nvim_get_mode().mode, "nt")
@@ -89,7 +145,7 @@ T["Esc leaves Terminal mode only while the shell waits at the prompt"] = functio
   child.type_keys("i")
   wait('vim.api.nvim_get_mode().mode == "t"', "Terminal mode")
   -- Ends on its own: CI runners may start processes that ignore Ctrl-C.
-  type_text("Start-Sleep 3")
+  type_text(commands[shell].sleep)
   child.type_keys("<CR>")
   wait('not require("noren").list()[1].at_prompt', "the command to start")
   child.type_keys("<Esc>")
@@ -97,32 +153,8 @@ T["Esc leaves Terminal mode only while the shell waits at the prompt"] = functio
   wait('require("noren").list()[1].at_prompt', "the prompt after the command")
 end
 
-T["a prompt repainted while typing (InvokePrompt) keeps the prompt state"] = function()
-  open(
-    nil,
-    "Set-PSReadLineKeyHandler -Chord Ctrl+g -ScriptBlock { "
-      .. "[Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt(); "
-      .. '[Console]::Write("$([char]27)]1337;repainted$([char]7)") }'
-  )
-  child.lua([[
-    _G.repainted = false
-    vim.api.nvim_create_autocmd("TermRequest", {
-      callback = function(ev)
-        _G.repainted = _G.repainted or ev.data.sequence:find("1337;repainted", 1, true) ~= nil
-      end,
-    })
-  ]])
-  type_text("abc")
-  wait_line_ends("abc")
-  child.type_keys("<C-g>")
-  wait("_G.repainted", "a prompt repaint")
-  eq(child.lua_get('require("noren").list()[1].at_prompt'), true)
-  child.type_keys("<Esc>")
-  eq(child.api.nvim_get_mode().mode, "nt")
-end
-
-T["i / a / I / A move the shell cursor to the Neovim cursor"] = function()
-  open()
+S["i / a / I / A move the shell cursor to the Neovim cursor"] = function(shell)
+  open(shell)
   type_text("abcdef")
   wait_line_ends("abcdef")
 
@@ -141,9 +173,9 @@ T["i / a / I / A move the shell cursor to the Neovim cursor"] = function()
   wait_line_ends("VYabXWcdefZ")
 end
 
-T["cursor sync counts characters, not bytes or cells, under a Japanese prompt"] = function()
+S["cursor sync counts characters, not bytes or cells, under a Japanese prompt"] = function(shell)
   -- Short enough not to wrap: a wide character cannot start in the last cell of a row.
-  open("function global:prompt { '日本語> ' }")
+  open(shell, { prompt = "日本語> " })
   type_text("漢字かなabc")
   wait_line_ends("漢字かなabc")
   child.type_keys("<Esc>", "F", "か", "i", "X")
@@ -154,8 +186,8 @@ T["cursor sync counts characters, not bytes or cells, under a Japanese prompt"] 
   wait_line_ends("日本語> Y漢字Xかなabc")
 end
 
-T["cursor sync follows a command line that wraps over several rows"] = function()
-  open()
+S["cursor sync follows a command line that wraps over several rows"] = function(shell)
+  open(shell)
   local before, after = ("-"):rep(70), ("="):rep(70)
   type_text(before .. "Q" .. after)
   wait_line_ends(before .. "Q" .. after)
@@ -165,17 +197,8 @@ T["cursor sync follows a command line that wraps over several rows"] = function(
   wait_line_ends(before .. "ZYQ" .. after)
 end
 
-local function overlay_open()
-  return child.lua_get("vim.bo.buftype") == "nofile"
-end
-
--- The editing keys wait for the shell's answer before the overlay opens.
-local function wait_overlay(line)
-  wait(("vim.bo.buftype == 'nofile' and vim.api.nvim_get_current_line() == %q"):format(line), "the overlay: " .. line)
-end
-
-T["an operator edits the command line in the overlay; <Esc> puts it back"] = function()
-  open()
+S["an operator edits the command line in the overlay; <Esc> puts it back"] = function(shell)
+  open(shell)
   type_text("echo hello world")
   wait_line_ends("echo hello world")
   child.type_keys("<Esc>", "F", "h", "d", "w")
@@ -188,8 +211,8 @@ T["an operator edits the command line in the overlay; <Esc> puts it back"] = fun
   wait_line_ends("echo Xworld")
 end
 
-T["entering Insert mode in the overlay continues in the shell"] = function()
-  open()
+S["entering Insert mode in the overlay continues in the shell"] = function(shell)
+  open(shell)
   type_text("echo hello world")
   wait_line_ends("echo hello world")
   child.type_keys("<Esc>", "F", "h", "c", "w")
@@ -199,8 +222,8 @@ T["entering Insert mode in the overlay continues in the shell"] = function()
   wait_line_ends("echo bye world")
 end
 
-T["<CR> in the overlay runs the edited command"] = function()
-  open()
+S["<CR> in the overlay runs the edited command"] = function(shell)
+  open(shell)
   type_text("echo abcd")
   wait_line_ends("echo abcd")
   child.type_keys("<Esc>", "F", "b", "x")
@@ -208,6 +231,72 @@ T["<CR> in the overlay runs the edited command"] = function()
   child.type_keys("<CR>")
   wait('vim.tbl_contains(vim.api.nvim_buf_get_lines(0, 0, -1, false), "acd")', "the command's output")
   wait('require("noren").list()[1].at_prompt', "the next prompt")
+end
+
+S["the overlay holds the shell's text and cursor in the shell's own unit"] = function(shell)
+  open(shell)
+  type_text("echo 😀あいう")
+  wait_line_ends("echo 😀あいう")
+  -- `/` rather than `F`: where Normal mode puts the cursor after an emoji varies by platform.
+  child.type_keys("<Esc>", "/", "い", "<CR>", "x")
+  wait_overlay("echo 😀あう")
+  child.type_keys("<Esc>")
+  wait('vim.bo.buftype == "terminal"', "the terminal")
+  -- On う: UTF-16 index 8 in PSReadLine (😀 is two units), character index 7 in bash / zsh.
+  local state = child.lua_get('require("noren").list()[1]:query()')
+  eq(state, { line = "echo 😀あう", cursor = shell == "pwsh" and 8 or 7 })
+end
+
+S["OSC 7 follows the shell's directory with :lcd, spaces and Japanese included"] = function(shell)
+  open(shell)
+  local dir = vim.fs.joinpath(child.fn.tempname(), "a b 日本")
+  child.fn.mkdir(dir, "p")
+  type_text(commands[shell].cd:format(dir))
+  child.type_keys("<CR>")
+  wait(("vim.b.noren_cwd and vim.uv.fs_realpath(vim.b.noren_cwd) == vim.uv.fs_realpath(%q)"):format(dir), "OSC 7")
+  eq(real(child.fn.getcwd(0)), real(dir))
+end
+
+S["exit closes the terminal"] = function(shell)
+  open(shell)
+  local buf = child.api.nvim_get_current_buf()
+  type_text("exit")
+  child.type_keys("<CR>")
+  wait(("not vim.api.nvim_buf_is_valid(%d)"):format(buf), "the buffer to be wiped")
+  eq(child.lua_get('#require("noren").list()'), 0)
+end
+
+T["toggle hides and restores the same shell"] = function()
+  open("pwsh")
+  local buf = child.api.nvim_get_current_buf()
+  child.lua('require("noren").toggle()')
+  eq(#child.fn.win_findbuf(buf), 0)
+  child.lua('require("noren").toggle()')
+  eq(child.api.nvim_get_current_buf(), buf)
+  eq(child.lua_get('require("noren").list()[1].at_prompt'), true)
+end
+
+T["a pwsh prompt repainted while typing (InvokePrompt) keeps the prompt state"] = function()
+  open("pwsh", {
+    after = "Set-PSReadLineKeyHandler -Chord Ctrl+g -ScriptBlock { "
+      .. "[Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt(); "
+      .. '[Console]::Write("$([char]27)]1337;repainted$([char]7)") }',
+  })
+  child.lua([[
+    _G.repainted = false
+    vim.api.nvim_create_autocmd("TermRequest", {
+      callback = function(ev)
+        _G.repainted = _G.repainted or ev.data.sequence:find("1337;repainted", 1, true) ~= nil
+      end,
+    })
+  ]])
+  type_text("abc")
+  wait_line_ends("abc")
+  child.type_keys("<C-g>")
+  wait("_G.repainted", "a prompt repaint")
+  eq(child.lua_get('require("noren").list()[1].at_prompt'), true)
+  child.type_keys("<Esc>")
+  eq(child.api.nvim_get_mode().mode, "nt")
 end
 
 T["a late query answer does not satisfy the next query"] = function()
@@ -233,7 +322,7 @@ T["a late query answer does not satisfy the next query"] = function()
 end
 
 T["an unhandled query does not prevent the next query from succeeding"] = function()
-  open()
+  open("pwsh")
   type_text("echo current")
   wait_line_ends("echo current")
   child.lua([[
@@ -248,7 +337,7 @@ T["an unhandled query does not prevent the next query from succeeding"] = functi
 end
 
 T["an unhandled execute request cannot run during a later cursor movement"] = function()
-  open()
+  open("pwsh")
   type_text("echo current")
   wait_line_ends("echo current")
   child.lua([[
@@ -262,48 +351,6 @@ T["an unhandled execute request cannot run during a later cursor movement"] = fu
     local state = term:query()
     assert(state.line == "echo current" and state.cursor == 0)
   ]])
-end
-
-T["the overlay holds the shell's text and counts UTF-16 like PSReadLine"] = function()
-  open()
-  type_text("echo 😀あいう")
-  wait_line_ends("echo 😀あいう")
-  -- `/` rather than `F`: where Normal mode puts the cursor after an emoji varies by platform.
-  child.type_keys("<Esc>", "/", "い", "<CR>", "x")
-  wait_overlay("echo 😀あう")
-  child.type_keys("<Esc>")
-  wait('vim.bo.buftype == "terminal"', "the terminal")
-  -- The shell's own line and UTF-16 cursor: on う, after "echo " (5), 😀 (2) and あ (1).
-  eq(child.lua_get('require("noren").list()[1]:query()'), { line = "echo 😀あう", cursor = 8 })
-end
-
-T["OSC 7 follows the shell's directory with :lcd"] = function()
-  open()
-  local dir = child.fn.tempname()
-  child.fn.mkdir(dir, "p")
-  type_text(("Set-Location '%s'"):format(dir))
-  child.type_keys("<CR>")
-  wait(("vim.b.noren_cwd and vim.uv.fs_realpath(vim.b.noren_cwd) == vim.uv.fs_realpath(%q)"):format(dir), "OSC 7")
-  eq(real(child.fn.getcwd(0)), real(dir))
-end
-
-T["exit closes the terminal"] = function()
-  open()
-  local buf = child.api.nvim_get_current_buf()
-  type_text("exit")
-  child.type_keys("<CR>")
-  wait(("not vim.api.nvim_buf_is_valid(%d)"):format(buf), "the buffer to be wiped")
-  eq(child.lua_get('#require("noren").list()'), 0)
-end
-
-T["toggle hides and restores the same shell"] = function()
-  open()
-  local buf = child.api.nvim_get_current_buf()
-  child.lua('require("noren").toggle()')
-  eq(#child.fn.win_findbuf(buf), 0)
-  child.lua('require("noren").toggle()')
-  eq(child.api.nvim_get_current_buf(), buf)
-  eq(child.lua_get('require("noren").list()[1].at_prompt'), true)
 end
 
 return T

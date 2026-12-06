@@ -6,26 +6,28 @@ local api = vim.api
 
 local M = {}
 
+---@param term noren.Term
 ---@param lines string[]
 ---@param row integer 1-indexed
 ---@param col integer byte
----@return integer UTF-16 index into the lines joined with "\n"
-local function utf16_index(lines, row, col)
+---@return integer index (in `term.unit`) into the lines joined with "\n"
+local function shell_index(term, lines, row, col)
   local index = 0
   for i = 1, row - 1 do
-    index = index + vim.str_utfindex(lines[i], "utf-16") + 1
+    index = index + term:index(lines[i]) + 1
   end
-  return index + vim.str_utfindex(lines[row], "utf-16", math.min(col, #lines[row]))
+  return index + term:index(lines[row], math.min(col, #lines[row]))
 end
 
+---@param term noren.Term
 ---@param lines string[]
----@param index integer UTF-16 index into the lines joined with "\n"
+---@param index integer index (in `term.unit`) into the lines joined with "\n"
 ---@return integer row, integer col
-local function position(lines, index)
+local function position(term, lines, index)
   for row, line in ipairs(lines) do
-    local len = vim.str_utfindex(line, "utf-16")
+    local len = term:index(line)
     if index <= len or row == #lines then
-      return row, vim.str_byteindex(line, "utf-16", math.min(index, len))
+      return row, term:byte(line, math.min(index, len))
     end
     index = index - len - 1
   end
@@ -73,7 +75,7 @@ function M.open(term, line, index, keys)
   })
   vim.wo[win].wrap = true
   vim.wo[win].winhighlight = "NormalFloat:Normal"
-  api.nvim_win_set_cursor(win, { position(lines, index) })
+  api.nvim_win_set_cursor(win, { position(term, lines, index) })
 
   local done = false
   ---@param how "insert"|"normal"|"execute"|"leave"|"discard"
@@ -84,8 +86,13 @@ function M.open(term, line, index, keys)
     local text = api.nvim_buf_get_lines(buf, 0, -1, false)
     local cursor = api.nvim_win_get_cursor(win)
     if how ~= "discard" then
-      local ok, err =
-        pcall(term.apply, term, table.concat(text, "\n"), utf16_index(text, cursor[1], cursor[2]), how == "execute")
+      local ok, err = pcall(
+        term.apply,
+        term,
+        table.concat(text, "\n"),
+        shell_index(term, text, cursor[1], cursor[2]),
+        how == "execute"
+      )
       if not ok then
         vim.notify(
           "noren: could not queue the edit: " .. tostring(err) .. " (retry or <C-c> to discard)",
@@ -109,6 +116,9 @@ function M.open(term, line, index, keys)
         vim.cmd.startinsert()
       elseif how == "normal" or how == "discard" then
         vim.cmd.stopinsert()
+      end
+      if (how == "normal" or how == "discard") and cursor[1] == 1 and term.input_start then
+        term:pin_cursor(term_win, term.input_start[2] + vim.fn.strdisplaywidth(text[1]:sub(1, cursor[2])))
       end
     end
     -- Right away, so keys typed meanwhile (`<Esc>i…`) reach the terminal, not the overlay.
