@@ -406,9 +406,10 @@ fails every night and no template update ever reaches the repo.
   integration (`Ctrl+Shift+F11` / `Ctrl+Shift+F12`). Requests are files in `$NOREN_IO`
   the shell claims by renaming: `query-<id>.req` is answered with
   `"<id>\n<cursor>\n<line>"` (base64), `apply-<id>.req` holds
-  `"<cursor>\n<has line>\n<line>"`; Enter for `<CR>` is sent by Neovim once the apply
-  is done. The shell keeps an apply claim until it is done, and Neovim sends no key
-  before: pwsh on Unix garbles one that arrives while a handler runs. No JSON cmdlets in
+  `"<cursor>\n<has line>\n<line>"`; the shell confirms success by renaming the claim
+  to `apply-<id>.req.claimed.applied`, which Neovim consumes before sending Enter
+  for `<CR>`. Neovim sends no key before the claim is released:
+  pwsh on Unix garbles one that arrives while a handler runs. No JSON cmdlets in
   the pwsh handlers: their first use is slow on a cold machine. Change all of them
   together.
 - zsh: B comes from `zle-line-init`, which runs after the prompt is drawn; bash has no

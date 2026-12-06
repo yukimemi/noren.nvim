@@ -13,6 +13,7 @@
 #       Ctrl+Shift+F12 takes the oldest apply-<id>.req, UTF-8
 #         "<cursor>\n<has line 0|1>\n<line>", replaces the line (when given) and moves
 #         the cursor (-1: end of line).
+#         On success, renames the claim to apply-<id>.req.claimed.applied.
 #     Cursors are UTF-16 indexes, as PSReadLine counts; OSC 1337;noren-ready;utf-16 says
 #     so. No JSON cmdlets: their first use can take over a second on a cold machine.
 #     The same protocol is spoken by noren.bash and noren.zsh.
@@ -59,8 +60,8 @@ Set-PSReadLineKeyHandler -Chord Ctrl+Shift+F12 -Description 'noren: replace the 
   if (-not $claimed) {
     return
   }
-  # The claim stays until the line is replaced: Neovim sends its next key only after it is
-  # gone, since pwsh on Unix garbles an escape sequence that arrives while a handler runs.
+  # A successful rename confirms the edit and releases the claim in one operation.
+  # pwsh on Unix garbles an escape sequence that arrives while a handler runs.
   try {
     $request = [IO.File]::ReadAllText($claimed, [Text.Encoding]::UTF8).Split([char[]]@([char]10), 3)
     $line = $null
@@ -73,6 +74,7 @@ Set-PSReadLineKeyHandler -Chord Ctrl+Shift+F12 -Description 'noren: replace the 
     $target = [int]$request[0]
     $target = if ($target -lt 0) { $line.Length } else { [Math]::Min($target, $line.Length) }
     [Microsoft.PowerShell.PSConsoleReadLine]::SetCursorPosition($target)
+    [IO.File]::Move($claimed, "$claimed.applied")
   } finally {
     [IO.File]::Delete($claimed)
   }

@@ -289,6 +289,7 @@ function Term:apply(line, cursor, execute)
   local body = ("%d\n%d\n%s"):format(cursor, line and 1 or 0, line or "")
   local path = self:queue("apply", body, APPLY)
   local claimed = path .. ".claimed"
+  local applied = claimed .. ".applied"
   local timeout = self.config.query_timeout
   local done = vim.wait(timeout, function()
     return not vim.uv.fs_stat(path) and not vim.uv.fs_stat(claimed)
@@ -304,6 +305,9 @@ function Term:apply(line, cursor, execute)
     end, 5) then
       error("the shell did not finish applying the request")
     end
+  end
+  if not os.remove(applied) then
+    error("the shell did not confirm the applied request")
   end
   if execute then
     api.nvim_chan_send(self.chan, "\r")

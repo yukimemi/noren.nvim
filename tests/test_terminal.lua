@@ -388,4 +388,35 @@ T["a stalled claimed apply does not send Enter"] = function()
   ]])
 end
 
+T["a completed apply must confirm success before Enter"] = function()
+  child.lua([[
+    local term = require("noren.term").new({ query_timeout = 100 })
+    local send = vim.api.nvim_chan_send
+    local sent = {}
+    local success = false
+    term.queue = function(self)
+      local path = vim.fs.joinpath(self.io, "apply.req")
+      local claimed = path .. ".claimed"
+      vim.fn.writefile({}, claimed)
+      vim.schedule(function()
+        if success then
+          assert(os.rename(claimed, claimed .. ".applied"))
+        else
+          assert(os.remove(claimed))
+        end
+      end)
+      return path
+    end
+    vim.api.nvim_chan_send = function(_, key)
+      sent[#sent + 1] = key
+    end
+    assert(not pcall(term.apply, term, "echo stale", 0, true) and #sent == 0)
+    success = true
+    term:apply("echo current", 0, true)
+    vim.api.nvim_chan_send = send
+    assert(#sent == 1 and sent[1] == "\r")
+    vim.fn.delete(term.io, "rf")
+  ]])
+end
+
 return T

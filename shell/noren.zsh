@@ -62,14 +62,18 @@ __noren_query() {
 __noren_apply() {
   __noren_claim apply || return 0
   local claimed=$REPLY request cursor
-  # The claim stays until the line is replaced: Neovim waits for it to go before its next key.
-  IFS= read -r -d '' request <$claimed
+  # Preserve trailing newlines while checking whether reading the request succeeded.
+  if ! request=$(command cat -- "$claimed" && printf '.'); then
+    command rm -f -- "$claimed"
+    return 1
+  fi
+  request=${request%.}
   cursor=${request%%$'\n'*}
   request=${request#*$'\n'}
   [[ ${request%%$'\n'*} == 1 ]] && BUFFER=${request#*$'\n'}
   (( cursor < 0 || cursor > $#BUFFER )) && cursor=$#BUFFER
   CURSOR=$cursor
-  command rm -f -- $claimed
+  command mv -- "$claimed" "$claimed.applied"
 }
 
 # After the user's .zshrc: runs once, at the first prompt.
