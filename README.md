@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" alt="noren.nvim — Step through, shell to Neovim." width="400"></p>
+
 # noren.nvim
 
 [![CI](https://github.com/yukimemi/noren.nvim/actions/workflows/ci.yml/badge.svg)](https://github.com/yukimemi/noren.nvim/actions/workflows/ci.yml)
