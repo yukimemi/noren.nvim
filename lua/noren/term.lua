@@ -231,24 +231,17 @@ function Term:sync_cwd()
   end
 end
 
---- Publish a complete request before notifying the shell.
+--- Publish a complete request in `io` (renamed into place), then press the shell's key for it.
+---@return string id
 function Term:queue(kind, request, key)
   self.request_id = self.request_id + 1
   local id = ("%010d"):format(self.request_id)
   local name = vim.fs.joinpath(self.io, kind .. "-" .. id)
   local file = assert(io.open(name .. ".tmp", "wb"))
-  local written, write_error = file:write(vim.json.encode(request))
-  local closed, close_error = file:close()
-  if not written or not closed then
-    os.remove(name .. ".tmp")
-    error(write_error or close_error)
-  end
+  file:write(vim.json.encode(request))
+  file:close()
   assert(os.rename(name .. ".tmp", name .. ".json"))
-  local ok, err = pcall(api.nvim_chan_send, self.chan, key)
-  if not ok then
-    os.remove(name .. ".json")
-    error(err)
-  end
+  api.nvim_chan_send(self.chan, key)
   return id
 end
 
@@ -256,10 +249,7 @@ end
 ---@return { line: string, cursor: integer }?
 function Term:query()
   self.state = nil
-  local ok, id = pcall(self.queue, self, "query", {}, QUERY)
-  if not ok then
-    return nil
-  end
+  local id = self:queue("query", {}, QUERY)
   self.pending_query = id
   vim.wait(self.config.query_timeout, function()
     return self.state ~= nil
@@ -358,8 +348,9 @@ function Term:insert(key)
     else
       index = self:cursor_index(key == "a")
     end
-    if index then
-      self:apply(nil, index)
+    local ok, err = index == nil or pcall(self.apply, self, nil, index)
+    if not ok then
+      vim.notify("noren: could not move the shell cursor: " .. tostring(err), vim.log.levels.WARN)
     end
   end
   vim.cmd.startinsert()

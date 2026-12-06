@@ -76,8 +76,11 @@ mappings all work. The text goes back to the shell (`PSConsoleReadLine::Replace`
 | --- | --- |
 | enter Insert mode (`i`, `a`, `o`, the end of `cw`, …) | Terminal mode continues in the shell at that position, with the shell's own completion |
 | `<Esc>` | Normal mode in the terminal |
-| `<CR>` | the command runs |
+| `<CR>` | the command runs (only once the shell has taken the edited text) |
 | leave the window | nothing else |
+
+`<C-c>` in the overlay discards the edit and leaves the shell's line as it was. If the shell does not take the text
+within `query_timeout`, the overlay stays open with a warning, so the edit is not lost.
 
 The text comes from PSReadLine, not from the screen, so the gray inline prediction never ends up in it.
 

@@ -98,7 +98,7 @@ function M.open(term, line, index, keys)
       end
     end
     done = true
-    vim.schedule(function()
+    local function close()
       if how ~= "leave" and api.nvim_win_is_valid(term_win) then
         api.nvim_set_current_win(term_win)
       end
@@ -110,7 +110,14 @@ function M.open(term, line, index, keys)
       elseif how == "normal" or how == "discard" then
         vim.cmd.stopinsert()
       end
-    end)
+    end
+    -- Right away, so keys typed meanwhile (`<Esc>i…`) reach the terminal, not the overlay.
+    -- A window cannot be closed while WinLeave runs for it.
+    if how == "leave" then
+      vim.schedule(close)
+    else
+      close()
+    end
   end
 
   api.nvim_create_autocmd("InsertEnter", {

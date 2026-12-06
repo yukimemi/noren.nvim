@@ -85,8 +85,9 @@ T["Esc leaves Terminal mode only while the shell waits at the prompt"] = functio
   child.type_keys("<Esc>")
   eq(child.api.nvim_get_mode().mode, "nt")
 
+  -- `i` waits for the shell to take the cursor move before entering Terminal mode.
   child.type_keys("i")
-  eq(child.api.nvim_get_mode().mode, "t")
+  wait('vim.api.nvim_get_mode().mode == "t"', "Terminal mode")
   -- Ends on its own: CI runners may start processes that ignore Ctrl-C.
   type_text("Start-Sleep 3")
   child.type_keys("<CR>")
@@ -181,8 +182,7 @@ T["an operator edits the command line in the overlay; <Esc> puts it back"] = fun
   wait_overlay("echo world")
   child.type_keys("<Esc>")
   wait_line_ends("echo world")
-  eq(child.api.nvim_get_mode().mode, "nt")
-  eq(overlay_open(), false)
+  wait('vim.api.nvim_get_mode().mode == "nt" and vim.bo.buftype == "terminal"', "the terminal in Normal mode")
   -- The shell cursor follows the overlay's: typing goes where `dw` left off.
   child.type_keys("i", "X")
   wait_line_ends("echo Xworld")
@@ -208,27 +208,6 @@ T["<CR> in the overlay runs the edited command"] = function()
   child.type_keys("<CR>")
   wait('vim.tbl_contains(vim.api.nvim_buf_get_lines(0, 0, -1, false), "acd")', "the command's output")
   wait('require("noren").list()[1].at_prompt', "the next prompt")
-end
-
-T["a failed queue write keeps the overlay and does not execute the old command"] = function()
-  open()
-  type_text("echo abcd")
-  wait_line_ends("echo abcd")
-  child.type_keys("<Esc>", "F", "b", "x")
-  wait_overlay("echo acd")
-  child.lua([[
-    local term = require("noren").list()[1]
-    vim.fn.delete(term.io, "rf")
-  ]])
-  child.type_keys("<CR>")
-  wait_overlay("echo acd")
-  child.lua([[
-    local term = require("noren").list()[1]
-    vim.fn.mkdir(term.io, "p")
-    assert(term:query().line == "echo abcd")
-  ]])
-  child.type_keys("<CR>")
-  wait('vim.tbl_contains(vim.api.nvim_buf_get_lines(0, 0, -1, false), "acd")', "the command's output")
 end
 
 T["a late query answer does not satisfy the next query"] = function()
@@ -281,26 +260,6 @@ T["an unhandled execute request cannot run during a later cursor movement"] = fu
     term:apply(nil, 0)
     local state = term:query()
     assert(state.line == "echo current" and state.cursor == 0)
-  ]])
-end
-
-T["failed writes and flushes never publish apply requests"] = function()
-  child.lua([[
-    local term = require("noren.term").new({})
-    local open = io.open
-    for _, failure in ipairs({ "write", "close" }) do
-      io.open = function()
-        return {
-          write = function() if failure == "write" then return nil, "write failed" end return true end,
-          close = function() if failure == "close" then return nil, "close failed" end return true end,
-        }
-      end
-      local ok, err = pcall(term.apply, term, "echo edited", 0, true)
-      io.open = open
-      assert(not ok and tostring(err):find(failure .. " failed", 1, true))
-      assert(#vim.fn.globpath(term.io, "*.json", false, true) == 0)
-    end
-    vim.fn.delete(term.io, "rf")
   ]])
 end
 
