@@ -39,7 +39,8 @@ function global:PSConsoleHostReadLine {
   $norenLastOk = $?
   $location = $ExecutionContext.SessionState.Path.CurrentLocation
   if ($location.Provider.Name -eq 'FileSystem') {
-    [Console]::Write("$([char]27)]7;$(([uri]$location.ProviderPath).AbsoluteUri)$([char]7)")
+    # [uri]'/home/me' would be a relative URI; the constructor makes Unix paths file URIs.
+    [Console]::Write("$([char]27)]7;$([uri]::new($location.ProviderPath).AbsoluteUri)$([char]7)")
   }
   [Console]::Write("$([char]27)]133;B$([char]7)")
   $global:__NorenReading = $true
