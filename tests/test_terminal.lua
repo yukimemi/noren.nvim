@@ -88,6 +88,9 @@ local function open(shell, opts)
     child.fn.mkdir(home, "p")
     local rc = shell == "bash" and { ".bashrc", "set -o vi", "PS1='%s'" } or { ".zshrc", "bindkey -v", "PROMPT='%s'" }
     child.fn.writefile({ rc[2], rc[3]:format(prompt) }, vim.fs.joinpath(home, rc[1]))
+    if shell == "bash" then
+      child.fn.writefile({ "PROMPT_COMMAND='history -a;'" }, vim.fs.joinpath(home, rc[1]), "a")
+    end
     child.lua(
       "vim.env.HOME = ...; vim.env.ZDOTDIR = nil; vim.env.LC_ALL = select(2, ...)",
       { home, vim.fn.has("mac") == 1 and "en_US.UTF-8" or "C.UTF-8" }
@@ -350,6 +353,38 @@ T["an unhandled execute request cannot run during a later cursor movement"] = fu
     term:apply(nil, 0)
     local state = term:query()
     assert(state.line == "echo current" and state.cursor == 0)
+  ]])
+end
+
+T["legacy readiness does not enable editing"] = function()
+  child.lua([[
+    local term = require("noren.term").new({})
+    term:on_request("\27]133;B", { 1, 0 })
+    term:on_request("\27]1337;noren-ready", { 1, 0 })
+    assert(not term:editable())
+    term:on_request("\27]1337;noren-ready;utf-32", { 1, 0 })
+    assert(term:editable() and term.unit == "utf-32")
+    vim.fn.delete(term.io, "rf")
+  ]])
+end
+
+T["a stalled claimed apply does not send Enter"] = function()
+  child.lua([[
+    local term = require("noren.term").new({ query_timeout = 20 })
+    local send = vim.api.nvim_chan_send
+    local sent = {}
+    term.queue = function(self)
+      local path = vim.fs.joinpath(self.io, "apply.req")
+      vim.fn.writefile({}, path .. ".claimed")
+      return path
+    end
+    vim.api.nvim_chan_send = function(_, key)
+      sent[#sent + 1] = key
+    end
+    local ok = pcall(term.apply, term, "echo stale", 0, true)
+    vim.api.nvim_chan_send = send
+    assert(not ok and #sent == 0)
+    vim.fn.delete(term.io, "rf")
   ]])
 end
 

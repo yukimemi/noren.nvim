@@ -213,8 +213,10 @@ function Term:on_request(seq, cursor)
   end
   local noren, payload = seq:match("^\27%]1337;noren%-(%a+);?(.*)$")
   if noren == "ready" then
-    self.integrated = true
-    self.unit = payload ~= "" and payload or "utf-16"
+    self.integrated = payload == "utf-8" or payload == "utf-16" or payload == "utf-32"
+    if self.integrated then
+      self.unit = payload
+    end
   elseif noren == "state" then
     local id, index, line = vim.base64.decode(payload):match("^(%d+)\n(%-?%d+)\n(.*)$")
     if id and id == self.pending_query then
@@ -297,9 +299,11 @@ function Term:apply(line, cursor, execute)
     if os.remove(path) then
       error("the shell did not take the request")
     end
-    vim.wait(5 * timeout, function()
+    if not vim.wait(5 * timeout, function()
       return not vim.uv.fs_stat(claimed)
-    end, 5)
+    end, 5) then
+      error("the shell did not finish applying the request")
+    end
   end
   if execute then
     api.nvim_chan_send(self.chan, "\r")

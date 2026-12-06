@@ -49,7 +49,7 @@ __noren_prompt() {
 if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then
   PROMPT_COMMAND+=(__noren_prompt)
 else
-  PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND;}__noren_prompt"
+  PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}__noren_prompt"
 fi
 PS0+='\e]133;C\a'
 
