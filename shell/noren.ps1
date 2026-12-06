@@ -6,11 +6,15 @@
 #   - marks the prompt with OSC 133 (A: prompt start, B: input start,
 #     C: command start) so Neovim knows whether the shell is waiting for input,
 #   - reports the current directory with OSC 7,
-#   - Ctrl+Shift+F11 consumes the oldest query-*.json and answers
-#     OSC 1337;noren-state;<base64 of UTF-8 JSON { id, line, cursor }>;
-#     Ctrl+Shift+F12 consumes the oldest apply-*.json { line, cursor, execute }
-#     in $env:NOREN_IO (line null: cursor only, cursor -1: end of line).
-#     Cursors are UTF-16 indexes; execute accepts the successfully replaced line.
+#   - lets Neovim read and replace the command line through request files in
+#     $env:NOREN_IO, each claimed by renaming it:
+#       Ctrl+Shift+F11 takes the oldest query-<id>.req and answers
+#         OSC 1337;noren-state;<base64 of UTF-8 "<id>\n<cursor>\n<line>">;
+#       Ctrl+Shift+F12 takes the oldest apply-<id>.req, UTF-8
+#         "<cursor>\n<execute 0|1>\n<has line 0|1>\n<line>", replaces the line (when
+#         given), moves the cursor (-1: end of line) and accepts it when execute is 1.
+#     Cursors are UTF-16 indexes, as PSReadLine counts. No JSON cmdlets: their first use
+#     can take over a second on a cold machine.
 
 if (-not (Get-Module PSReadLine)) {
   return
@@ -18,55 +22,57 @@ if (-not (Get-Module PSReadLine)) {
 
 Set-PSReadLineOption -EditMode Emacs
 
-Set-PSReadLineKeyHandler -Chord Ctrl+Shift+F11 -Description 'noren: report the command line' -ScriptBlock {
-  $file = [IO.Directory]::GetFiles($env:NOREN_IO, 'query-*.json') | Sort-Object | Select-Object -First 1
-  if (-not $file) {
-    return
+# Claims the oldest request of `kind` (names are zero-padded counters) by renaming it, so a
+# request Neovim cancels after a timeout is never taken. Returns the claimed path or $null.
+function global:__NorenClaim([string]$kind) {
+  $files = [IO.Directory]::GetFiles($env:NOREN_IO, "$kind-*.req")
+  if ($files.Length -eq 0) {
+    return $null
   }
-  $id = [IO.Path]::GetFileNameWithoutExtension($file).Substring(6)
-  # A timed-out query may have been cancelled since GetFiles.
+  [Array]::Sort($files)
+  $claimed = "$($files[0]).claimed"
   try {
-    [IO.File]::Move($file, "$file.claimed")
+    [IO.File]::Move($files[0], $claimed)
   } catch [IO.FileNotFoundException] {
+    return $null
+  }
+  $claimed
+}
+
+Set-PSReadLineKeyHandler -Chord Ctrl+Shift+F11 -Description 'noren: report the command line' -ScriptBlock {
+  $claimed = __NorenClaim query
+  if (-not $claimed) {
     return
   }
-  [IO.File]::Delete("$file.claimed")
+  [IO.File]::Delete($claimed)
+  $id = [IO.Path]::GetFileName($claimed).Split('-.'.ToCharArray())[1]
   $line = $null
   $cursor = $null
   [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
-  $json = ConvertTo-Json -Compress -InputObject @{ id = $id; line = $line; cursor = $cursor }
-  $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+  $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$id`n$cursor`n$line"))
   [Console]::Write("$([char]27)]1337;noren-state;$payload$([char]7)")
 }
 
 Set-PSReadLineKeyHandler -Chord Ctrl+Shift+F12 -Description 'noren: replace the command line' -ScriptBlock {
-  # Oldest first: names are zero-padded counters. Each press takes exactly one file.
-  $ErrorActionPreference = 'Stop'
-  $file = [IO.Directory]::GetFiles($env:NOREN_IO, 'apply-*.json') | Sort-Object | Select-Object -First 1
-  if (-not $file) {
-    return
-  }
-  # Claim atomically against Neovim cancelling a timed-out request.
-  $claimed = "$file.claimed"
-  try {
-    [IO.File]::Move($file, $claimed)
-  } catch [IO.FileNotFoundException] {
+  $claimed = __NorenClaim apply
+  if (-not $claimed) {
     return
   }
   # The claim stays until the line is replaced: Neovim sends its next key only after it is
   # gone, since pwsh on Unix garbles an escape sequence that arrives while a handler runs.
   try {
-    $state = [IO.File]::ReadAllText($claimed, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $request = [IO.File]::ReadAllText($claimed, [Text.Encoding]::UTF8).Split([char[]]@([char]10), 4)
     $line = $null
     $cursor = $null
     [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
-    if ($null -ne $state.line) {
-      [Microsoft.PowerShell.PSConsoleReadLine]::Replace(0, $line.Length, $state.line)
-      $line = $state.line
+    if ($request[2] -eq '1') {
+      [Microsoft.PowerShell.PSConsoleReadLine]::Replace(0, $line.Length, $request[3])
+      $line = $request[3]
     }
-    $target = if ($state.cursor -lt 0) { $line.Length } else { [Math]::Min($state.cursor, $line.Length) }
+    $target = [int]$request[0]
+    $target = if ($target -lt 0) { $line.Length } else { [Math]::Min($target, $line.Length) }
     [Microsoft.PowerShell.PSConsoleReadLine]::SetCursorPosition($target)
-    if ($state.execute) {
+    if ($request[1] -eq '1') {
       [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
     }
   } finally {

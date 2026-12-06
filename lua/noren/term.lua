@@ -204,9 +204,9 @@ function Term:on_request(seq, cursor)
   if noren == "ready" then
     self.integrated = true
   elseif noren == "state" then
-    local state = vim.json.decode(vim.base64.decode(payload))
-    if self.pending_query and state.id == self.pending_query then
-      self.state = state
+    local id, index, line = vim.base64.decode(payload):match("^(%d+)\n(%-?%d+)\n(.*)$")
+    if id and id == self.pending_query then
+      self.state = { line = line, cursor = tonumber(index) }
     end
   end
   local uri = seq:match("^\27%]7;(.*)$")
@@ -232,31 +232,35 @@ function Term:sync_cwd()
 end
 
 --- Publish a complete request in `io` (renamed into place), then press the shell's key for it.
+---@param kind "query"|"apply"
+---@param body string
+---@param key string
+---@return string path of the request
 ---@return string id
-function Term:queue(kind, request, key)
+function Term:queue(kind, body, key)
   self.request_id = self.request_id + 1
   local id = ("%010d"):format(self.request_id)
-  local name = vim.fs.joinpath(self.io, kind .. "-" .. id)
-  local file = assert(io.open(name .. ".tmp", "wb"))
-  file:write(vim.json.encode(request))
+  local path = vim.fs.joinpath(self.io, kind .. "-" .. id .. ".req")
+  local file = assert(io.open(path .. ".tmp", "wb"))
+  file:write(body)
   file:close()
-  assert(os.rename(name .. ".tmp", name .. ".json"))
+  assert(os.rename(path .. ".tmp", path))
   api.nvim_chan_send(self.chan, key)
-  return id
+  return path, id
 end
 
 --- Read the shell's command line and cursor (a UTF-16 index).
 ---@return { line: string, cursor: integer }?
 function Term:query()
   self.state = nil
-  local id = self:queue("query", {}, QUERY)
+  local path, id = self:queue("query", "", QUERY)
   self.pending_query = id
   vim.wait(self.config.query_timeout, function()
     return self.state ~= nil
   end, 5)
   self.pending_query = nil
   if not self.state then
-    os.remove(vim.fs.joinpath(self.io, "query-" .. id .. ".json"))
+    os.remove(path)
   end
   return self.state
 end
@@ -268,17 +272,23 @@ end
 ---@param cursor integer
 ---@param execute boolean?
 function Term:apply(line, cursor, execute)
-  local id = self:queue("apply", { line = line == nil and vim.NIL or line, cursor = cursor, execute = execute }, APPLY)
-  local path = vim.fs.joinpath(self.io, "apply-" .. id .. ".json")
+  local body = ("%d\n%d\n%d\n%s"):format(cursor, execute and 1 or 0, line and 1 or 0, line or "")
+  local path = self:queue("apply", body, APPLY)
   local claimed = path .. ".claimed"
-  local done = vim.wait(self.config.query_timeout, function()
+  local timeout = self.config.query_timeout
+  if vim.wait(timeout, function()
     return not vim.uv.fs_stat(path) and not vim.uv.fs_stat(claimed)
-  end, 5)
-  -- The shell claims a request by renaming it. One still in place was never taken: remove
-  -- it so a later key cannot pick it up.
-  if not done and os.remove(path) then
+  end, 5) then
+    return
+  end
+  -- The shell takes a request by renaming it. One still in place was never taken: remove it
+  -- so a later key cannot pick it up. A taken one is being applied: let it finish.
+  if os.remove(path) then
     error("the shell did not take the request")
   end
+  vim.wait(5 * timeout, function()
+    return not vim.uv.fs_stat(claimed)
+  end, 5)
 end
 
 --- Byte column of screen cell `cells` in `line` (TermRequest reports cursors in cells).

@@ -380,11 +380,14 @@ fails every night and no template update ever reaches the repo.
   (input start, sets `at_prompt`), `OSC 133;C` (command accepted, clears it), `OSC 7`,
   `OSC 1337;noren-ready` (integration loaded) and `OSC 1337;noren-state` (query answer).
   `QUERY` / `APPLY` in `term.lua` are the escape sequences of the
-  `Ctrl+Shift+F11` / `Ctrl+Shift+F12` handlers. In `$env:NOREN_IO`, the shell consumes
-  `query-<id>.json` and reports `{ id, line, cursor }`, or consumes
-  `apply-<id>.json` with `{ line, cursor, execute }`. `cursor` is a **UTF-16** index
-  (PSReadLine's). `execute` accepts the line only after successful replacement.
-  Change both files together.
+  `Ctrl+Shift+F11` / `Ctrl+Shift+F12` handlers. Requests are files in `$env:NOREN_IO`
+  the shell claims by renaming: `query-<id>.req` is answered with
+  `"<id>\n<cursor>\n<line>"` (base64), `apply-<id>.req` holds
+  `"<cursor>\n<execute>\n<has line>\n<line>"`. `cursor` is a **UTF-16** index
+  (PSReadLine's). The shell keeps an apply claim until it is done, and Neovim sends no
+  key before: pwsh on Unix garbles one that arrives while a handler runs. No JSON
+  cmdlets in the handlers: their first use is slow on a cold machine. Change both files
+  together.
 - `TermRequest`'s `cursor` column is a **screen cell**, `nvim_win_get_cursor` is a
   **byte**. `input_start` keeps the cell; convert with `cell_to_byte` before comparing.
 - `OSC 133;A` must not be emitted on `[PSConsoleReadLine]::InvokePrompt()` repaints

@@ -214,17 +214,18 @@ T["a late query answer does not satisfy the next query"] = function()
   child.lua([[
     local term = require("noren.term").new({ query_timeout = 200 })
     local function answer(id, line)
-      local payload = vim.base64.encode(vim.json.encode({ id = id, line = line, cursor = 0 }))
+      local payload = vim.base64.encode(("%010d\n0\n%s"):format(id, line))
       term:on_request("\27]1337;noren-state;" .. payload, { 1, 0 })
     end
+    -- No shell: count requests without sending keys.
     term.queue = function(self)
       self.request_id = self.request_id + 1
-      return tostring(self.request_id)
+      return vim.fs.joinpath(self.io, "none"), ("%010d"):format(self.request_id)
     end
     assert(term:query() == nil)
     vim.schedule(function()
-      answer("1", "old")
-      vim.defer_fn(function() answer("2", "new") end, 20)
+      answer(1, "old")
+      vim.defer_fn(function() answer(2, "new") end, 20)
     end)
     assert(term:query().line == "new")
     vim.fn.delete(term.io, "rf")
@@ -267,13 +268,13 @@ T["the overlay holds the shell's text and counts UTF-16 like PSReadLine"] = func
   open()
   type_text("echo 😀あいう")
   wait_line_ends("echo 😀あいう")
-  child.type_keys("<Esc>", "F", "い", "x")
+  -- `/` rather than `F`: where Normal mode puts the cursor after an emoji varies by platform.
+  child.type_keys("<Esc>", "/", "い", "<CR>", "x")
   wait_overlay("echo 😀あう")
-  child.type_keys("<Esc>", "i", "Z")
-  wait('vim.bo.buftype == "terminal" and vim.api.nvim_get_current_line():find("Z", 1, true)', "Z in the shell")
-  -- Then ask PSReadLine: after a Replace, ConPTY may draw the emoji as "??" until the line is
-  -- redrawn. (Asking while `i` still waits for the shell would put two keys in flight.)
-  eq(child.lua_get('require("noren").list()[1]:query().line'), "echo 😀あZう")
+  child.type_keys("<Esc>")
+  wait('vim.bo.buftype == "terminal"', "the terminal")
+  -- The shell's own line and UTF-16 cursor: on う, after "echo " (5), 😀 (2) and あ (1).
+  eq(child.lua_get('require("noren").list()[1]:query()'), { line = "echo 😀あう", cursor = 8 })
 end
 
 T["OSC 7 follows the shell's directory with :lcd"] = function()
