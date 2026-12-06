@@ -24,14 +24,23 @@ local T = MiniTest.new_set({
   },
 })
 
+-- Polls from this side: a `vim.wait` inside the child would nest in the one an editing key
+-- runs while it waits for the shell, and neither could finish.
 local function wait(expr, what)
-  local ok = child.lua("return vim.wait(20000, function() return " .. expr .. " end, 20)")
-  assert(ok, "timed out waiting for " .. what)
+  local deadline = vim.uv.hrtime() + 20e9
+  repeat
+    if child.lua_get(expr) then
+      return
+    end
+    vim.uv.sleep(20)
+  until vim.uv.hrtime() > deadline
+  error("timed out waiting for " .. what)
 end
 
 -- No profile, no predictions (their ghost text would trail the typed text), no history written
--- to the user's file. `before` runs before noren's integration loads (e.g. a prompt function),
--- `after` once it has switched PSReadLine to Emacs mode, which resets key handlers.
+-- to the user's file. `before` runs before noren's integration loads; by default it sets a
+-- short prompt, so command lines do not wrap with long checkout paths. `after` runs once
+-- the integration has switched PSReadLine to Emacs mode, which resets key handlers.
 local function open(before, after)
   local script = child.lua_get('require("noren.shell").pwsh_script'):gsub("'", "''")
   child.lua('require("noren").setup({ shell = ..., shell_integration = false })', {
@@ -42,7 +51,7 @@ local function open(before, after)
       "-NoExit",
       "-Command",
       ("Set-PSReadLineOption -PredictionSource None -HistorySaveStyle SaveNothing; %s; . '%s'; %s"):format(
-        before or "",
+        before or "function global:prompt { 'PS> ' }",
         script,
         after or ""
       ),
@@ -153,6 +162,63 @@ T["cursor sync follows a command line that wraps over several rows"] = function(
   wait_line_ends(before .. "ZQ" .. after)
   child.type_keys("<Esc>", "?", "Z", "<CR>", "a", "Y")
   wait_line_ends(before .. "ZYQ" .. after)
+end
+
+local function overlay_open()
+  return child.lua_get("vim.bo.buftype") == "nofile"
+end
+
+-- The editing keys wait for the shell's answer before the overlay opens.
+local function wait_overlay(line)
+  wait(("vim.bo.buftype == 'nofile' and vim.api.nvim_get_current_line() == %q"):format(line), "the overlay: " .. line)
+end
+
+T["an operator edits the command line in the overlay; <Esc> puts it back"] = function()
+  open()
+  type_text("echo hello world")
+  wait_line_ends("echo hello world")
+  child.type_keys("<Esc>", "F", "h", "d", "w")
+  wait_overlay("echo world")
+  child.type_keys("<Esc>")
+  wait_line_ends("echo world")
+  eq(child.api.nvim_get_mode().mode, "nt")
+  eq(overlay_open(), false)
+  -- The shell cursor follows the overlay's: typing goes where `dw` left off.
+  child.type_keys("i", "X")
+  wait_line_ends("echo Xworld")
+end
+
+T["entering Insert mode in the overlay continues in the shell"] = function()
+  open()
+  type_text("echo hello world")
+  wait_line_ends("echo hello world")
+  child.type_keys("<Esc>", "F", "h", "c", "w")
+  wait('vim.api.nvim_get_mode().mode == "t"', "Terminal mode")
+  eq(overlay_open(), false)
+  type_text("bye")
+  wait_line_ends("echo bye world")
+end
+
+T["<CR> in the overlay runs the edited command"] = function()
+  open()
+  type_text("echo abcd")
+  wait_line_ends("echo abcd")
+  child.type_keys("<Esc>", "F", "b", "x")
+  wait_overlay("echo acd")
+  child.type_keys("<CR>")
+  wait('vim.tbl_contains(vim.api.nvim_buf_get_lines(0, 0, -1, false), "acd")', "the command's output")
+  wait('require("noren").list()[1].at_prompt', "the next prompt")
+end
+
+T["the overlay holds the shell's text and counts UTF-16 like PSReadLine"] = function()
+  open()
+  type_text("echo 😀あいう")
+  wait_line_ends("echo 😀あいう")
+  child.type_keys("<Esc>", "F", "い", "x")
+  wait_overlay("echo 😀あう")
+  child.type_keys("<Esc>", "i", "Z")
+  -- Asks PSReadLine: after a Replace, ConPTY may draw the emoji as "??" until the line is redrawn.
+  wait('require("noren").list()[1]:query().line == "echo 😀あZう"', "the shell's line: echo 😀あZう")
 end
 
 T["OSC 7 follows the shell's directory with :lcd"] = function()

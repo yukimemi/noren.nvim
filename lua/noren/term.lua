@@ -4,14 +4,22 @@ local api = vim.api
 ---@field buf integer
 ---@field chan integer?
 ---@field config table
+---@field io string directory of queued command lines for the shell to apply, one file per APPLY
+---@field applied integer number of files queued in `io`
+---@field integrated boolean noren's shell integration is loaded (OSC 1337;noren-ready)
 ---@field at_prompt boolean shell is waiting for input (between OSC 133 B and C)
 ---@field input_start integer[]? row (1-indexed) and screen cell (0-indexed) where the command line starts (OSC 133 B)
----@field term_cursor integer[]? terminal cursor when Terminal mode was last left
+---@field state_seq integer number of OSC 1337;noren-state answers received
+---@field state { line: string, cursor: integer }? the latest answer
 ---@field cwd string? last directory reported with OSC 7
 local Term = {}
 Term.__index = Term
 
-local LEFT, RIGHT, HOME, END = "\27[D", "\27[C", "\27[H", "\27[F"
+-- Bound by shell/noren.ps1: Ctrl+Shift+F11 reports the command line, Ctrl+Shift+F12 replaces it.
+local QUERY, APPLY = "\27[23;6~", "\27[24;6~"
+
+-- Normal-mode keys that edit the command line in the overlay.
+Term.edit_keys = { "c", "d", "x", "X", "s", "S", "C", "D", "r", "p", "P", "~", "<Del>" }
 
 --- Parse an OSC 7 `file://host/path` URI into a local path.
 ---@param uri string
@@ -37,7 +45,15 @@ end
 ---@param config table
 ---@return noren.Term
 function Term.new(config)
-  local self = setmetatable({ config = config, at_prompt = false }, Term)
+  local self = setmetatable({
+    config = config,
+    at_prompt = false,
+    integrated = false,
+    state_seq = 0,
+    io = vim.fn.tempname(),
+    applied = 0,
+  }, Term)
+  vim.fn.mkdir(self.io, "p")
   self.buf = api.nvim_create_buf(false, false)
   vim.bo[self.buf].bufhidden = "hide"
   return self
@@ -121,8 +137,9 @@ function Term:start()
   local argv = require("noren.shell").command(self.config.shell, self.config.shell_integration)
   self.chan = vim.fn.jobstart(argv, {
     term = true,
-    env = { NOREN = "1" },
+    env = { NOREN = "1", NOREN_IO = self.io },
     on_exit = function(_, code)
+      vim.fn.delete(self.io, "rf")
       if code == 0 and self.config.close_on_exit then
         vim.schedule(function()
           if self:alive() then
@@ -149,22 +166,6 @@ function Term:attach()
       self:on_request(ev.data.sequence, ev.data.cursor)
     end,
   })
-  api.nvim_create_autocmd("TermLeave", {
-    buffer = buf,
-    callback = function()
-      if self.captured then
-        self.captured = false
-        return
-      end
-      -- Leaving Terminal mode moves the cursor one character left, as leaving Insert mode does.
-      local cursor = api.nvim_win_get_cursor(0)
-      local line = api.nvim_buf_get_lines(buf, cursor[1] - 1, cursor[1], false)[1] or ""
-      if cursor[2] < #line then
-        cursor[2] = cursor[2] + #vim.fn.strcharpart(line:sub(cursor[2] + 1), 0, 1)
-      end
-      self.term_cursor = cursor
-    end,
-  })
   api.nvim_create_autocmd("BufWinEnter", {
     buffer = buf,
     callback = function()
@@ -175,18 +176,17 @@ function Term:attach()
     return
   end
   vim.keymap.set("t", "<Esc>", function()
-    if not self.at_prompt then
-      return "<Esc>"
-    end
-    -- Still in Terminal mode: the cursor is exactly the shell's.
-    self.term_cursor = api.nvim_win_get_cursor(0)
-    self.captured = true
-    return "<C-\\><C-n>"
+    return self.at_prompt and "<C-\\><C-n>" or "<Esc>"
   end, { buffer = buf, expr = true, desc = "noren: Normal mode at the prompt, Esc to a running program" })
   for _, key in ipairs({ "i", "a", "I", "A" }) do
     vim.keymap.set("n", key, function()
       self:insert(key)
     end, { buffer = buf, desc = "noren: Terminal mode with the shell cursor moved like `" .. key .. "`" })
+  end
+  for _, key in ipairs(Term.edit_keys) do
+    vim.keymap.set("n", key, function()
+      self:edit(key)
+    end, { buffer = buf, desc = "noren: edit the command line with `" .. key .. "`" })
   end
 end
 
@@ -200,6 +200,13 @@ function Term:on_request(seq, cursor)
   elseif mark == "A" or mark == "C" then
     self.at_prompt = false
     self.input_start = nil
+  end
+  local noren, payload = seq:match("^\27%]1337;noren%-(%a+);?(.*)$")
+  if noren == "ready" then
+    self.integrated = true
+  elseif noren == "state" then
+    self.state = vim.json.decode(vim.base64.decode(payload))
+    self.state_seq = self.state_seq + 1
   end
   local uri = seq:match("^\27%]7;(.*)$")
   if uri then
@@ -221,6 +228,36 @@ function Term:sync_cwd()
       vim.cmd.lcd(vim.fn.fnameescape(self.cwd))
     end)
   end
+end
+
+--- Read the shell's command line and cursor (a UTF-16 index).
+---@return { line: string, cursor: integer }?
+function Term:query()
+  local seq = self.state_seq
+  api.nvim_chan_send(self.chan, QUERY)
+  if not vim.wait(self.config.query_timeout, function()
+    return self.state_seq > seq
+  end, 5) then
+    return nil
+  end
+  return self.state
+end
+
+--- Replace the shell's command line (nil: keep it) and move its cursor to `cursor`
+--- (UTF-16 index; -1: end of line).
+---
+--- Each call queues its own file, renamed into place once complete, and the shell's APPLY
+--- handler takes the oldest: back-to-back calls cannot overwrite one the shell has not read.
+---@param line string?
+---@param cursor integer
+function Term:apply(line, cursor)
+  self.applied = self.applied + 1
+  local name = vim.fs.joinpath(self.io, ("%010d"):format(self.applied))
+  local file = assert(io.open(name .. ".tmp", "wb"))
+  file:write(vim.json.encode({ line = line == nil and vim.NIL or line, cursor = cursor }))
+  file:close()
+  assert(os.rename(name .. ".tmp", name .. ".json"))
+  api.nvim_chan_send(self.chan, APPLY)
 end
 
 --- Byte column of screen cell `cells` in `line` (TermRequest reports cursors in cells).
@@ -251,59 +288,69 @@ function Term:last_input_row(first)
   return last
 end
 
---- Number of characters from the start of row `first` to `pos`, across soft-wrapped rows.
----@param first integer
----@param pos integer[] (1,0)-indexed
----@return integer
-function Term:char_index(first, pos)
-  local lines = api.nvim_buf_get_lines(self.buf, first - 1, pos[1], false)
-  local line = lines[#lines]
-  local n = vim.fn.strcharlen(line:sub(1, pos[2])) + math.max(0, pos[2] - #line)
-  for i = 1, #lines - 1 do
-    n = n + vim.fn.strcharlen(lines[i])
-  end
-  return n
-end
-
---- Keys that move the shell cursor for `key`: `I`/`A` to the line start/end, `i`/`a` to
---- before/after the character under the Neovim cursor.
----@param key "i"|"a"|"I"|"A"
----@return string
-function Term:motion(key)
-  if not (self.at_prompt and self.input_start) then
-    return ""
-  end
-  if key == "I" then
-    return HOME
-  elseif key == "A" then
-    return END
-  end
+--- UTF-16 index into the command line of the character under the Neovim cursor
+--- (`after`: of the position after it). A position inside the prompt is index 0;
+--- nil when the cursor is not on the command line's rows.
+---@param after boolean?
+---@return integer?
+function Term:cursor_index(after)
   local first = self.input_start[1]
-  local last = self:last_input_row(first)
-  local from = self.term_cursor
-  local target = api.nvim_win_get_cursor(0)
-  if not from or from[1] < first or from[1] > last or target[1] < first or target[1] > last then
-    return ""
+  local row, col = unpack(api.nvim_win_get_cursor(0))
+  if row < first or row > self:last_input_row(first) then
+    return nil
   end
-  local line = api.nvim_buf_get_lines(self.buf, target[1] - 1, target[1], false)[1]
-  if key == "a" and target[2] < #line then
-    target[2] = target[2] + #vim.fn.strcharpart(line:sub(target[2] + 1), 0, 1)
+  local lines = api.nvim_buf_get_lines(self.buf, first - 1, row, false)
+  local start = cell_to_byte(lines[1], self.input_start[2])
+  local last = lines[#lines]
+  if after and col < #last then
+    col = col + #vim.fn.strcharpart(last:sub(col + 1), 0, 1)
   end
-  if target[1] == first then
-    target[2] = math.max(target[2], cell_to_byte(line, self.input_start[2]))
-  end
-  local delta = self:char_index(first, target) - self:char_index(first, from)
-  return (delta > 0 and RIGHT or LEFT):rep(math.abs(delta))
+  lines[#lines] = last:sub(1, col) .. (" "):rep(col - #last)
+  lines[1] = lines[1]:sub(start + 1)
+  return vim.str_utfindex(table.concat(lines), "utf-16")
 end
 
---- Enter Terminal mode, first moving the shell cursor to where the Neovim cursor is.
+---@return boolean
+function Term:editable()
+  return self.integrated and self.at_prompt and self.input_start ~= nil
+end
+
+--- Enter Terminal mode, first moving the shell cursor like `key` would: `I`/`A` to the start/end
+--- of the command line, `i`/`a` before/after the character under the Neovim cursor.
 ---@param key "i"|"a"|"I"|"A"
 function Term:insert(key)
-  local keys = self:motion(key)
-  if keys ~= "" then
-    api.nvim_chan_send(self.chan, keys)
+  if self:editable() then
+    local index
+    if key == "I" then
+      index = 0
+    elseif key == "A" then
+      index = -1
+    else
+      index = self:cursor_index(key == "a")
+    end
+    if index then
+      self:apply(nil, index)
+    end
   end
   vim.cmd.startinsert()
+end
+
+--- Edit the command line in an overlay with the Normal-mode command that starts with `key`.
+---@param key string
+function Term:edit(key)
+  local count = vim.v.count > 0 and tostring(vim.v.count) or ""
+  local keys = '"' .. vim.v.register .. count .. vim.keycode(key)
+  local index = self:editable() and self:cursor_index()
+  if not index then
+    api.nvim_feedkeys(keys, "in", false)
+    return
+  end
+  local state = self:query()
+  if not state then
+    vim.notify("noren: the shell did not report its command line", vim.log.levels.WARN)
+    return
+  end
+  require("noren.edit").open(self, state.line, index, keys)
 end
 
 return Term

@@ -5,13 +5,46 @@
 #   - switches PSReadLine to Emacs mode (Neovim's own modes replace vi mode),
 #   - marks the prompt with OSC 133 (A: prompt start, B: input start,
 #     C: command start) so Neovim knows whether the shell is waiting for input,
-#   - reports the current directory with OSC 7.
+#   - reports the current directory with OSC 7,
+#   - lets Neovim read and replace the command line: Ctrl+Shift+F11 answers
+#     OSC 1337;noren-state;<base64 of UTF-8 JSON { line, cursor }>; Ctrl+Shift+F12
+#     applies the oldest { line, cursor } file queued in the $env:NOREN_IO directory
+#     (line null: cursor only, cursor -1: end of line). Cursors are UTF-16 indexes,
+#     as PSReadLine counts.
 
 if (-not (Get-Module PSReadLine)) {
   return
 }
 
 Set-PSReadLineOption -EditMode Emacs
+
+Set-PSReadLineKeyHandler -Chord Ctrl+Shift+F11 -Description 'noren: report the command line' -ScriptBlock {
+  $line = $null
+  $cursor = $null
+  [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+  $json = ConvertTo-Json -Compress -InputObject @{ line = $line; cursor = $cursor }
+  $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+  [Console]::Write("$([char]27)]1337;noren-state;$payload$([char]7)")
+}
+
+Set-PSReadLineKeyHandler -Chord Ctrl+Shift+F12 -Description 'noren: replace the command line' -ScriptBlock {
+  # Oldest first: names are zero-padded counters. Each press takes exactly one file.
+  $file = [IO.Directory]::GetFiles($env:NOREN_IO, '*.json') | Sort-Object | Select-Object -First 1
+  if (-not $file) {
+    return
+  }
+  $state = [IO.File]::ReadAllText($file, [Text.Encoding]::UTF8) | ConvertFrom-Json
+  [IO.File]::Delete($file)
+  $line = $null
+  $cursor = $null
+  [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+  if ($null -ne $state.line) {
+    [Microsoft.PowerShell.PSConsoleReadLine]::Replace(0, $line.Length, $state.line)
+    $line = $state.line
+  }
+  $target = if ($state.cursor -lt 0) { $line.Length } else { [Math]::Min($state.cursor, $line.Length) }
+  [Microsoft.PowerShell.PSConsoleReadLine]::SetCursorPosition($target)
+}
 
 $global:__NorenPrompt = $function:prompt
 # PSReadLine 2.0 (bundled with Windows PowerShell 5.1) has no lastRunStatus parameter.
@@ -56,3 +89,5 @@ function global:PSConsoleHostReadLine {
   [Console]::Write("$([char]27)]133;C$([char]7)")
   $line
 }
+
+[Console]::Write("$([char]27)]1337;noren-ready$([char]7)")
