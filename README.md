@@ -143,7 +143,7 @@ require("noren").setup({
   shell = nil,              -- executable or argv; nil = { "pwsh", "-NoLogo" } when pwsh is on PATH, else 'shell'
   shell_integration = true, -- load noren's integration into pwsh / powershell / bash / zsh / fish
   layout = "float",         -- "float", or an Ex command that opens a window, e.g. "botright 15split"
-  float = { width = 0.8, height = 0.8, border = "rounded" },
+  float = { width = 0.9, height = 0.9, border = "rounded" },
   start_insert = true,      -- enter Terminal mode when the terminal is opened or focused
   close_on_exit = true,     -- wipe the terminal when the shell exits with status 0
   cwd_sync = true,          -- :lcd the terminal's windows to the shell's directory
