@@ -123,8 +123,8 @@ function M.entries()
       entries[#entries + 1] = {
         id = host.id,
         label = vim.fs.basename(host.argv[1]),
-        cwd = host.cwd,
-        status = "detached",
+        cwd = host.cwd_uri and require("noren.term").parse_osc7(host.cwd_uri) or host.cwd,
+        status = host.attached and "attached elsewhere" or "detached",
         host = host,
       }
     end
@@ -134,6 +134,10 @@ end
 
 --- Show one session, hiding the other terminals in this tab.
 function M.select(entry)
+  if entry.status == "attached elsewhere" then
+    vim.notify("noren: the session is shown in another editor", vim.log.levels.INFO)
+    return
+  end
   for _, term in ipairs(M.list()) do
     if term ~= entry.term and #term:wins() > 0 then
       term:hide()

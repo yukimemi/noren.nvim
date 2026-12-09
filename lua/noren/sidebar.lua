@@ -66,8 +66,10 @@ local function refresh(state, preferred_id)
     preferred_id = preferred_id or focused.id
   end
 
-  local old_row = api.nvim_win_get_cursor(state.win)[1]
+  local old_cursor = api.nvim_win_get_cursor(state.win)
+  local old_row = old_cursor[1]
   local old_entry = state.rows[old_row]
+  local directory_row = old_entry and state.rows[old_row - 1] == old_entry
   local initial = #state.lines == 0
   local selected_id = preferred_id or (old_entry and old_entry.id)
   local rows, lines, selected_row = {}, { "Noren sessions" }, nil
@@ -81,7 +83,10 @@ local function refresh(state, preferred_id)
       rows[row + 1] = entry
     end
     if entry.id == selected_id or (not selected_id and initial and entry.current) then
-      selected_row = old_entry and old_entry.id == selected_id and rows[old_row] == entry and old_row or row
+      selected_row = row
+      if old_entry and old_entry.id == entry.id and directory_row and entry.cwd then
+        selected_row = row + 1
+      end
     end
   end
   if #entries == 0 then
@@ -99,7 +104,9 @@ local function refresh(state, preferred_id)
   end
   local row = selected_row or math.min(initial and 2 or old_row, #lines)
   if changed or row ~= old_row then
-    api.nvim_win_set_cursor(state.win, { row, 0 })
+    local same_entry = old_entry and rows[row] and old_entry.id == rows[row].id
+    local col = same_entry and math.min(old_cursor[2], #lines[row]) or 0
+    api.nvim_win_set_cursor(state.win, { row, col })
   end
 end
 

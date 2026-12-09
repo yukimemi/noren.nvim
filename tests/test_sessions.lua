@@ -1,4 +1,5 @@
 local child = MiniTest.new_child_neovim()
+local other = MiniTest.new_child_neovim()
 local eq = MiniTest.expect.equality
 local state_dir
 
@@ -28,6 +29,7 @@ local T = MiniTest.new_set({
       start()
     end,
     post_case = function()
+      other.stop()
       if not child.is_running() then
         start()
       end
@@ -93,6 +95,9 @@ T["sidebar switches between independent shells"] = function()
   local sidebar = child.api.nvim_get_current_win()
   local sidebar_right = child.api.nvim_win_get_position(sidebar)[2] + child.api.nvim_win_get_width(sidebar)
   eq(child.lua_get('#require("noren").entries()'), 2)
+  child.api.nvim_win_set_cursor(0, { 3, 5 })
+  vim.uv.sleep(650)
+  eq(child.api.nvim_win_get_cursor(0), { 3, 5 })
   child.api.nvim_win_set_cursor(0, { 2, 0 })
   child.type_keys("<CR>")
   eq(child.api.nvim_get_current_buf(), first)
@@ -116,6 +121,20 @@ T["persistent shell retains its draft and runs after editor exit"] = function()
   child.cmd("Noren")
   wait('require("noren").list()[1].at_prompt and require("noren").list()[1].integrated')
   local id = child.lua_get('require("noren").entries()[1].id')
+  other.start({ "-u", "NONE" })
+  other.lua("vim.opt.runtimepath:prepend(vim.fn.getcwd()); vim.env.XDG_STATE_HOME = ...", { state_dir })
+  eq(other.lua_get('require("noren").entries()[1].status'), "attached elsewhere")
+  local dir = vim.fs.joinpath(state_dir, "changed cwd")
+  vim.fn.mkdir(dir, "p")
+  child.lua(
+    [[
+    local dir = (...):gsub("'", "''")
+    require('noren').list()[1]:apply("Set-Location '" .. dir .. "'", -1, true)
+  ]],
+    { dir }
+  )
+  wait(('vim.uv.fs_realpath(require("noren").list()[1].cwd) == vim.uv.fs_realpath(%q)'):format(dir))
+  wait('require("noren").list()[1].at_prompt')
   child.lua([[
     local term = require('noren').list()[1]
     term:apply('echo unfinished', 5)
@@ -124,6 +143,8 @@ T["persistent shell retains its draft and runs after editor exit"] = function()
   child.cmd("NorenDetach")
   eq(child.lua_get('#require("noren").list()'), 0)
   eq(child.lua_get('require("noren").entries()[1].status'), "detached")
+  eq(other.lua_get('require("noren").entries()[1].status'), "detached")
+  eq(other.lua_get('vim.uv.fs_realpath(require("noren").entries()[1].cwd)'), vim.uv.fs_realpath(dir))
 
   child.cmd("NorenSessions")
   child.api.nvim_win_set_cursor(0, { 2, 0 })
@@ -144,7 +165,7 @@ T["persistent shell retains its draft and runs after editor exit"] = function()
   start()
   setup(true)
   eq(child.lua_get('require("noren").entries()[1].id'), id)
-  eq(child.lua_get('require("noren").entries()[1].status'), "detached")
+  wait('require("noren").entries()[1].status == "detached"')
   child.lua([[
     vim.ui.select = function(items, _, on_choice) on_choice(items[1]) end
     vim.cmd('NorenReattach')

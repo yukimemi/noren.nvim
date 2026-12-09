@@ -57,6 +57,14 @@ local function read_info(id)
     and info.io == vim.fs.joinpath(path(id), "io")
     and type(info.started) == "number"
   then
+    local status = read_file(vim.fs.joinpath(path(id), "status.json"))
+    if status then
+      local decoded, data = pcall(vim.json.decode, status)
+      if decoded and type(data) == "table" then
+        info.attached = data.attached == true
+        info.cwd_uri = type(data.cwd_uri) == "string" and data.cwd_uri or nil
+      end
+    end
     return info
   end
 end

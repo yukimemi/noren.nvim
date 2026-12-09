@@ -235,6 +235,10 @@ end
 function Term:release()
   relays[self.buf] = nil
   if self.rpc then
+    if self.host_chan then
+      pcall(vim.rpcrequest, self.rpc, "nvim_exec_lua", "return _G.noren_detach(...)", { self.host_chan })
+      self.host_chan = nil
+    end
     pcall(vim.fn.chanclose, self.rpc)
     self.rpc = nil
   end
@@ -298,6 +302,7 @@ function Term:start_persistent()
     end, 20)
   end
   assert(state.segments and #state.segments > 0, "noren: " .. (state.error or "invalid host reply"))
+  self.host_chan = chan
 
   local function fit(seg)
     return { width = math.min(seg[1], vim.o.columns), height = math.min(seg[2], vim.o.lines - vim.o.cmdheight) }

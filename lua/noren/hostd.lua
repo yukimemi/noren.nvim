@@ -21,9 +21,31 @@ local total = 0
 local base = { decset = {}, order = {}, kitty = { 0 } }
 local trimmed, repaint_needed, repainting = false, false, false
 
+local status_file = vim.fs.joinpath(spec.path, "status.json")
+
+local function publish_status()
+  if ending then
+    return
+  end
+  local tmp = status_file .. ".tmp"
+  local file = io.open(tmp, "wb")
+  if file then
+    local written = file:write(vim.json.encode({ cwd_uri = cwd_uri, attached = client ~= nil }))
+    local closed = file:close()
+    if written and closed then
+      uv.fs_rename(tmp, status_file)
+    end
+  end
+end
+
+local function clear_client()
+  client, client_buf = nil, nil
+  publish_status()
+end
+
 local function attached()
   if client and next(api.nvim_get_chan_info(client)) == nil then
-    client, client_buf = nil, nil
+    clear_client()
   end
   return client ~= nil
 end
@@ -41,7 +63,7 @@ local function notify(method, ...)
       { client_buf, ... }
     )
   then
-    client, client_buf = nil, nil
+    clear_client()
   end
 end
 
@@ -198,7 +220,11 @@ local function run()
       if ready == "utf-8" or ready == "utf-16" or ready == "utf-32" then
         unit = ready
       end
-      cwd_uri = seq:match("^\27%]7;(.*)$") or cwd_uri
+      local uri = seq:match("^\27%]7;(.*)$")
+      if uri and uri ~= cwd_uri then
+        cwd_uri = uri
+        publish_status()
+      end
     end,
   })
   local term = api.nvim_open_term(buf, {
@@ -291,6 +317,13 @@ local function run()
       end
     end
     client, client_buf = chan, editor_buf
+    publish_status()
+    local function watch_client()
+      if not ending and client == chan and attached() then
+        vim.defer_fn(watch_client, 500)
+      end
+    end
+    vim.defer_fn(watch_client, 500)
     local out = {}
     if trimmed then
       out[1] = { segs[1].w, segs[1].h, modes(base) }
@@ -299,6 +332,12 @@ local function run()
       out[#out + 1] = { seg.w, seg.h, join(seg) }
     end
     return { segments = out, unit = unit, cwd_uri = cwd_uri, at_prompt = at_prompt }
+  end
+
+  _G.noren_detach = function(chan)
+    if client == chan then
+      clear_client()
+    end
   end
 
   _G.noren_send = function(data)
