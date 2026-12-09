@@ -156,4 +156,37 @@ T["persistent shell retains its draft and runs after editor exit"] = function()
   wait('#require("noren").entries() == 0')
 end
 
+T["reattachment retains prompt state after log truncation"] = function()
+  setup(true)
+  child.cmd("Noren")
+  wait('require("noren").list()[1].at_prompt')
+  child.lua([[
+    local term = require('noren').list()[1]
+    -- Emit a prompt marker followed by enough output to evict it, without
+    -- allowing PSReadLine to emit another prompt before reattachment.
+    term:apply('[Console]::Write("`e]133;B`a"); [Console]::Write(("x" * 1000 + "`n") * 5000); Write-Output "noren-flood-end"; Start-Sleep -Seconds 120', -1, true)
+  ]])
+  child.cmd("NorenDetach")
+  child.lua([[
+    vim.ui.select = function(items, _, on_choice) on_choice(items[1]) end
+  ]])
+  -- Wait for the detached host to receive the tail of the flood.
+  wait([=[(function()
+    local host = require('noren.host')
+    local rpc = host.connect(host.list()[1])
+    local found = vim.rpcrequest(rpc, 'nvim_exec_lua', [[
+      for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+        if vim.bo[buf].buftype == 'terminal' then
+          return vim.tbl_contains(vim.api.nvim_buf_get_lines(buf, -20, -1, false), 'noren-flood-end')
+        end
+      end
+    ]], {})
+    vim.fn.chanclose(rpc)
+    return found
+  end)()]=])
+  child.cmd("NorenReattach")
+  wait('require("noren").list()[1].at_prompt')
+  eq(child.lua_get('require("noren").list()[1].input_start == nil'), true)
+end
+
 return T

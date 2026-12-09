@@ -334,6 +334,9 @@ function Term:start_persistent()
       end,
     })
     self:attach()
+    -- The last prompt marker may have been evicted. Replay can recover its screen
+    -- position only if the marker is still present.
+    self.at_prompt = state.at_prompt == true
     if state.unit then
       self.unit, self.integrated = state.unit, true
     end
@@ -638,13 +641,13 @@ end
 --- of the command line, `i`/`a` before/after the character under the Neovim cursor.
 ---@param key "i"|"a"|"I"|"A"
 function Term:insert(key)
-  if self:editable() then
+  if self.integrated and self.at_prompt then
     local index
     if key == "I" then
       index = 0
     elseif key == "A" then
       index = -1
-    else
+    elseif self.input_start then
       index = self:cursor_index(key == "a")
     end
     local ok, err = index == nil or pcall(self.apply, self, nil, index)

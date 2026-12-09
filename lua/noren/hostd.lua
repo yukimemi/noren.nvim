@@ -13,6 +13,7 @@ local job, client, client_buf
 local accepted = false
 local ending = false
 local unit, cwd_uri
+local at_prompt = false
 
 -- A segment is output in one terminal size: ConPTY's repaint uses absolute cursor positions.
 local segs = { { w = width, h = height, parts = {}, bytes = 0 } }
@@ -187,6 +188,12 @@ local function run()
     buffer = buf,
     callback = function(ev)
       local seq = ev.data.sequence
+      local mark = seq:match("^\27%]133;(%a)")
+      if mark == "B" then
+        at_prompt = true
+      elseif mark == "A" or mark == "C" then
+        at_prompt = false
+      end
       local ready = seq:match("^\27%]1337;noren%-ready;(.*)$")
       if ready == "utf-8" or ready == "utf-16" or ready == "utf-32" then
         unit = ready
@@ -291,7 +298,7 @@ local function run()
     for _, seg in ipairs(segs) do
       out[#out + 1] = { seg.w, seg.h, join(seg) }
     end
-    return { segments = out, unit = unit, cwd_uri = cwd_uri }
+    return { segments = out, unit = unit, cwd_uri = cwd_uri, at_prompt = at_prompt }
   end
 
   _G.noren_send = function(data)
