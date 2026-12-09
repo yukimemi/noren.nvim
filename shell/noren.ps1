@@ -109,7 +109,17 @@ function global:PSConsoleHostReadLine {
     # [uri]'/home/me' would be a relative URI; the constructor makes Unix paths file URIs.
     [Console]::Write("$([char]27)]7;$([uri]::new($location.ProviderPath).AbsoluteUri)$([char]7)")
   }
-  [Console]::Write("$([char]27)]133;B$([char]7)")
+  if ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) {
+    # On Unix, PSReadLine reads the terminal's cursor report from stdin before
+    # reading keys. A key sent after B can otherwise be mistaken for that report.
+    # Prime .NET's cursor cache before B, and restore it after the OSC write.
+    $left = [Console]::CursorLeft
+    $top = [Console]::CursorTop
+    [Console]::Write("$([char]27)]133;B$([char]7)")
+    [Console]::SetCursorPosition($left, $top)
+  } else {
+    [Console]::Write("$([char]27)]133;B$([char]7)")
+  }
   $global:__NorenReading = $true
   try {
     $line = if ($global:__NorenReadLineTakesStatus) {

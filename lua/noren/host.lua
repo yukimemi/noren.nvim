@@ -187,7 +187,14 @@ end
 function M.connect(info)
   -- Only local IPC is used (never TCP or a remote named pipe).
   local pipe = info.pipe
-  if type(pipe) ~= "string" or (win and pipe:sub(1, 9) ~= [[\\.\pipe\]]) or (not win and pipe:sub(1, 1) ~= "/") then
+  if type(pipe) ~= "string" then
+    return nil
+  end
+  if win then
+    -- Neovim nightly exposes the same named pipe with forward slashes.
+    pipe = pipe:gsub("/", "\\")
+  end
+  if (win and pipe:sub(1, 9) ~= [[\\.\pipe\]]) or (not win and pipe:sub(1, 1) ~= "/") then
     return nil
   end
   local ok, ch = pcall(fn.sockconnect, "pipe", pipe, { rpc = true })
