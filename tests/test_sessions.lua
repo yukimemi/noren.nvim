@@ -191,11 +191,26 @@ T["persistent shell retains its draft and runs after editor exit"] = function()
   eq(child.lua_get('require("noren").entries()[1].status'), "detached")
   eq(other.lua_get('require("noren").entries()[1].status'), "detached")
   eq(other.lua_get('vim.uv.fs_realpath(require("noren").entries()[1].cwd)'), vim.uv.fs_realpath(dir))
+  other.lua("_G.detached = require('noren').entries()[1]")
 
   child.cmd("NorenSessions")
   child.api.nvim_win_set_cursor(0, { 2, 0 })
   child.type_keys("<CR>")
   wait('require("noren").list()[1].at_prompt and require("noren").list()[1].integrated')
+  other.lua([[
+    local noren = require("noren")
+    noren.setup({
+      shell = { vim.v.progpath, "--headless", "-u", "NONE" },
+      shell_integration = false,
+      start_insert = false,
+    })
+    local active = noren.open()
+    local win = vim.api.nvim_get_current_win()
+    local ok = pcall(noren.select, _G.detached)
+    assert(not ok)
+    assert(vim.api.nvim_get_current_win() == win and vim.api.nvim_get_current_buf() == active.buf)
+    assert(#active:wins() == 1)
+  ]])
   eq(child.lua_get('require("noren").list()[1]:query()'), { line = "echo unfinished", cursor = 5 })
   child.type_keys("A")
   wait('vim.api.nvim_get_mode().mode == "t"')

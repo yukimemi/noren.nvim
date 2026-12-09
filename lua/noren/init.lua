@@ -138,17 +138,21 @@ function M.select(entry)
     vim.notify("noren: the session is shown in another editor", vim.log.levels.INFO)
     return
   end
+  local selected
+  if entry.term and entry.term:alive() then
+    selected = entry.term
+    selected:focus()
+  elseif entry.host then
+    selected = new_term(entry.host)
+  else
+    return
+  end
   for _, term in ipairs(M.list()) do
-    if term ~= entry.term and #term:wins() > 0 then
+    if term ~= selected and #term:wins() > 0 then
       term:hide()
     end
   end
-  if entry.term and entry.term:alive() then
-    entry.term:focus()
-    return entry.term
-  elseif entry.host then
-    return new_term(entry.host)
-  end
+  return selected
 end
 
 local function pick(entries, prompt)
