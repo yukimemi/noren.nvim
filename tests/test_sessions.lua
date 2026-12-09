@@ -116,6 +116,52 @@ T["sidebar switches between independent shells"] = function()
   eq(child.lua_get('#require("noren").list()'), 3)
 end
 
+T["reopening a shell skips unreported and deleted working directories"] = function()
+  child.lua([[
+    local root = vim.fn.getcwd()
+    local initial = vim.fn.tempname()
+    vim.fn.mkdir(initial, "p")
+    vim.cmd.cd(vim.fn.fnameescape(initial))
+    require("noren").setup({
+      shell = { vim.v.progpath, "--headless", "-u", "NONE" },
+      shell_integration = false,
+      start_insert = false,
+    })
+    _G.term = require("noren.term").new(require("noren").config)
+    vim.cmd.cd(vim.fn.fnameescape(root))
+    _G.term:show()
+    _G.initial, _G.root = initial, root
+  ]])
+  child.lua([[
+    _G.term:hide()
+    vim.cmd.cd(vim.fn.fnameescape(_G.root))
+    _G.term:show()
+  ]])
+  eq(child.lua_get("vim.uv.fs_realpath(vim.fn.getcwd())"), child.lua_get("vim.uv.fs_realpath(_G.root)"))
+  child.lua([[
+    _G.term:hide()
+    assert(vim.fn.delete(_G.initial, "rf") == 0)
+    _G.term:show()
+  ]])
+  eq(child.api.nvim_get_current_buf(), child.lua_get("_G.term.buf"))
+  eq(child.lua_get("vim.uv.fs_realpath(vim.fn.getcwd())"), child.lua_get("vim.uv.fs_realpath(_G.root)"))
+  child.lua([[
+    local reported = vim.fn.tempname()
+    vim.fn.mkdir(reported, "p")
+    local path = reported:gsub("\\", "/")
+    if path:match("^%a:") then
+      path = "/" .. path
+    end
+    _G.term:on_request("\27]7;file://localhost" .. path, { 1, 0 })
+    assert(vim.uv.fs_realpath(vim.fn.getcwd()) == vim.uv.fs_realpath(reported))
+    _G.term:hide()
+    assert(vim.fn.delete(reported, "rf") == 0)
+    _G.term:show()
+  ]])
+  eq(child.api.nvim_get_current_buf(), child.lua_get("_G.term.buf"))
+  eq(child.lua_get("vim.uv.fs_realpath(vim.fn.getcwd())"), child.lua_get("vim.uv.fs_realpath(_G.root)"))
+end
+
 T["persistent shell retains its draft and runs after editor exit"] = function()
   setup(true)
   child.cmd("Noren")

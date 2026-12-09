@@ -12,7 +12,8 @@ local api = vim.api
 ---@field input_start integer[]? row (1-indexed) and screen cell (0-indexed) where the command line starts (OSC 133 B)
 ---@field pending_query string? ID of the query currently awaiting an answer
 ---@field state { line: string, cursor: integer }? the matching answer
----@field cwd string? last directory reported with OSC 7
+---@field cwd string initial directory or last directory reported with OSC 7
+---@field reported_cwd string? last directory reported with OSC 7
 local Term = {}
 Term.__index = Term
 
@@ -461,6 +462,7 @@ function Term:on_request(seq, cursor)
     local dir = Term.parse_osc7(uri)
     if dir and vim.fn.isdirectory(dir) == 1 then
       self.cwd = dir
+      self.reported_cwd = dir
       vim.b[self.buf].noren_cwd = dir
       self:sync_cwd()
     end
@@ -468,12 +470,13 @@ function Term:on_request(seq, cursor)
 end
 
 function Term:sync_cwd()
-  if not (self.cwd and self.config.cwd_sync) then
+  local dir = self.reported_cwd
+  if not (self.config.cwd_sync and dir and vim.fn.isdirectory(dir) == 1) then
     return
   end
   for _, win in ipairs(vim.fn.win_findbuf(self.buf)) do
     api.nvim_win_call(win, function()
-      vim.cmd.lcd(vim.fn.fnameescape(self.cwd))
+      vim.cmd.lcd(vim.fn.fnameescape(dir))
     end)
   end
 end
