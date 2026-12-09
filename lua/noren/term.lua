@@ -16,6 +16,15 @@ local api = vim.api
 local Term = {}
 Term.__index = Term
 
+local relays = {}
+
+local function changed()
+  local sidebar = package.loaded["noren.sidebar"]
+  if sidebar then
+    sidebar.changed()
+  end
+end
+
 -- Bound by noren's shell integrations (shell/): Ctrl+Shift+F11 reports the command line,
 -- Ctrl+Shift+F12 replaces it.
 local QUERY, APPLY = "\27[23;6~", "\27[24;6~"
@@ -45,16 +54,21 @@ function Term.parse_osc7(uri)
 end
 
 ---@param config table
+---@param host table?
 ---@return noren.Term
-function Term.new(config)
+function Term.new(config, host)
   local self = setmetatable({
     config = config,
+    host = host,
+    cwd = host and host.cwd or vim.fn.getcwd(),
     at_prompt = false,
     integrated = false,
-    io = vim.fn.tempname(),
     request_id = 0,
   }, Term)
-  vim.fn.mkdir(self.io, "p")
+  if not (host or config.persist) then
+    self.io = vim.fn.tempname()
+    vim.fn.mkdir(self.io, "p")
+  end
   self.buf = api.nvim_create_buf(false, false)
   vim.bo[self.buf].bufhidden = "hide"
   return self
@@ -72,21 +86,34 @@ function Term:alive()
   return api.nvim_buf_is_valid(self.buf)
 end
 
+local function float_geometry(f)
+  local left = 0
+  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+    if vim.bo[api.nvim_win_get_buf(win)].filetype == "noren-sidebar" then
+      left = api.nvim_win_get_position(win)[2] + api.nvim_win_get_width(win) + 1
+      break
+    end
+  end
+  if vim.o.columns - left < 4 then
+    left = 0
+  end
+  local columns, lines = vim.o.columns - left, vim.o.lines - vim.o.cmdheight
+  local width, height = math.max(1, math.floor(columns * f.width)), math.max(1, math.floor(lines * f.height))
+  return {
+    relative = "editor",
+    width = width,
+    height = height,
+    row = math.max(0, math.floor((lines - height) / 2) - 1),
+    col = left + math.floor((columns - width) / 2),
+    border = f.border,
+    style = "minimal",
+  }
+end
+
 function Term:open_win()
   local layout = self.config.layout
   if layout == "float" then
-    local f = self.config.float
-    local width = math.max(1, math.floor(vim.o.columns * f.width))
-    local height = math.max(1, math.floor((vim.o.lines - vim.o.cmdheight) * f.height))
-    api.nvim_open_win(self.buf, true, {
-      relative = "editor",
-      width = width,
-      height = height,
-      row = math.floor((vim.o.lines - vim.o.cmdheight - height) / 2) - 1,
-      col = math.floor((vim.o.columns - width) / 2),
-      border = f.border,
-      style = "minimal",
-    })
+    api.nvim_open_win(self.buf, true, float_geometry(self.config.float))
   else
     vim.cmd(layout)
     api.nvim_win_set_buf(0, self.buf)
@@ -95,13 +122,18 @@ end
 
 --- Show the terminal in a new window and focus it, starting the shell on first use.
 function Term:show()
+  if not self.chan and (self.host or self.config.persist) then
+    self:start_persistent()
+  end
   self:open_win()
   if not self.chan then
     self:start()
   end
+  self:sync_size()
   if self.config.start_insert then
     vim.cmd.startinsert()
   end
+  changed()
 end
 
 --- Close every window showing the terminal in the current tabpage; the shell keeps running.
@@ -120,34 +152,52 @@ function Term:hide()
       api.nvim_win_close(win, false)
     end
   end
+  changed()
 end
 
 function Term:focus()
   local win = self:wins()[1]
   if win then
+    if api.nvim_win_get_config(win).relative == "editor" and self.config.layout == "float" then
+      api.nvim_win_set_config(win, float_geometry(self.config.float))
+    end
     api.nvim_set_current_win(win)
   else
-    self:open_win()
+    self:show()
+    return
   end
+  self:sync_size()
   if self.config.start_insert then
     vim.cmd.startinsert()
+  end
+  changed()
+end
+
+function Term:label()
+  return vim.fs.basename(self.argv and self.argv[1] or "shell")
+end
+
+function Term:on_exit(code)
+  self.exited = true
+  self.at_prompt, self.integrated = false, false
+  self.input_start = nil
+  changed()
+  if self:alive() and code == 0 and self.config.close_on_exit then
+    api.nvim_buf_delete(self.buf, { force = true })
   end
 end
 
 function Term:start()
   local argv, env = require("noren.shell").command(self.config.shell, self.config.shell_integration)
+  self.argv = argv
   self.chan = vim.fn.jobstart(argv, {
     term = true,
     env = vim.tbl_extend("force", env, { NOREN = "1", NOREN_IO = self.io }),
     on_exit = function(_, code)
       vim.fn.delete(self.io, "rf")
-      if code == 0 and self.config.close_on_exit then
-        vim.schedule(function()
-          if self:alive() then
-            api.nvim_buf_delete(self.buf, { force = true })
-          end
-        end)
-      end
+      vim.schedule(function()
+        self:on_exit(code)
+      end)
     end,
   })
   if self.chan <= 0 then
@@ -157,6 +207,181 @@ function Term:start()
   end
   vim.bo[self.buf].filetype = "noren"
   self:attach()
+end
+
+function Term:send(data)
+  if self.rpc then
+    vim.rpcnotify(self.rpc, "nvim_exec_lua", "return _G.noren_send(...)", { data })
+  else
+    api.nvim_chan_send(self.chan, data)
+  end
+end
+
+function Term:sync_size()
+  if not (self.rpc and self:alive()) then
+    return
+  end
+  local w, h = 0, 0
+  for _, win in ipairs(vim.fn.win_findbuf(self.buf)) do
+    local info = vim.fn.getwininfo(win)[1]
+    w, h = math.max(w, info.width - info.textoff), math.max(h, info.height)
+  end
+  if w > 0 and h > 0 and (w ~= self.width or h ~= self.height) then
+    self.width, self.height = w, h
+    pcall(vim.rpcnotify, self.rpc, "nvim_exec_lua", "return _G.noren_resize(...)", { w, h })
+  end
+end
+
+function Term:release()
+  relays[self.buf] = nil
+  if self.rpc then
+    pcall(vim.fn.chanclose, self.rpc)
+    self.rpc = nil
+  end
+  if self.resize_autocmd then
+    api.nvim_del_autocmd(self.resize_autocmd)
+    self.resize_autocmd = nil
+  end
+end
+
+function Term.relay(buf, data)
+  local self = relays[buf]
+  if self and self:alive() then
+    if self.feed then
+      self.feed(data)
+    else
+      self.pending_output[#self.pending_output + 1] = data
+    end
+  end
+end
+
+function Term.relay_exit(buf, code)
+  local self = relays[buf]
+  if self then
+    vim.schedule(function()
+      if relays[buf] == self then
+        local exit = require("noren.host").take_exit(self.host)
+        self:release()
+        self:on_exit(code or exit or 1)
+      end
+    end)
+  end
+end
+
+function Term:start_persistent()
+  local host = require("noren.host")
+  if not self.host then
+    local argv, env = require("noren.shell").command(self.config.shell, self.config.shell_integration)
+    local width, height = api.nvim_win_get_width(0), api.nvim_win_get_height(0)
+    if self.config.layout == "float" then
+      local geometry = float_geometry(self.config.float)
+      width, height = geometry.width, geometry.height
+    end
+    local info, err = host.spawn(argv, vim.tbl_extend("force", env, { NOREN = "1" }), self.cwd, width, height)
+    assert(info, "noren: " .. tostring(err))
+    self.host = info
+  end
+  self.io, self.argv = self.host.io, self.host.argv
+  self.request_id = math.floor(vim.uv.hrtime() / 1000)
+  self.rpc = assert(host.connect(self.host), "noren: the session is no longer reachable")
+  self.pending_output = {}
+  relays[self.buf] = self
+  local chan = vim.rpcrequest(self.rpc, "nvim_get_api_info")[1]
+  local function claim()
+    return vim.rpcrequest(self.rpc, "nvim_exec_lua", "return _G.noren_attach(...)", { chan, self.buf })
+  end
+  local state = claim()
+  if state.repaint then
+    vim.wait(1500, function()
+      state = claim()
+      return not state.repaint
+    end, 20)
+  end
+  assert(state.segments and #state.segments > 0, "noren: " .. (state.error or "invalid host reply"))
+
+  local function fit(seg)
+    return { width = math.min(seg[1], vim.o.columns), height = math.min(seg[2], vim.o.lines - vim.o.cmdheight) }
+  end
+  local win = api.nvim_open_win(
+    self.buf,
+    false,
+    vim.tbl_extend("force", fit(state.segments[1]), {
+      relative = "editor",
+      row = 0,
+      col = 0,
+      hide = true,
+      focusable = false,
+      style = "minimal",
+    })
+  )
+  local muted, deferred = false, 0
+  local ok, err = pcall(function()
+    api.nvim_create_autocmd("TermRequest", {
+      buffer = self.buf,
+      callback = function()
+        deferred = deferred + 1
+        vim.schedule(function()
+          deferred = deferred - 1
+        end)
+      end,
+    })
+    self.chan = api.nvim_open_term(self.buf, {
+      force_crlf = false,
+      on_input = function(_, _, _, data)
+        if not muted and deferred == 0 and self.rpc then
+          self:send(data)
+        end
+      end,
+    })
+    self:attach()
+    if state.unit then
+      self.unit, self.integrated = state.unit, true
+    end
+    if state.cwd_uri then
+      self:on_request("\27]7;" .. state.cwd_uri, { 1, 0 })
+    end
+    local function feed(data)
+      muted = true
+      api.nvim_chan_send(self.chan, data)
+      muted = false
+    end
+    for _, seg in ipairs(state.segments) do
+      api.nvim_win_set_config(win, fit(seg))
+      feed(seg[3])
+    end
+    for _, data in ipairs(self.pending_output) do
+      feed(data)
+    end
+    self.pending_output = nil
+    self.feed = feed
+  end)
+  api.nvim_win_close(win, true)
+  assert(ok, err)
+  vim.bo[self.buf].filetype = "noren"
+  api.nvim_create_autocmd("BufWipeout", {
+    buffer = self.buf,
+    callback = function()
+      self:release()
+      changed()
+    end,
+  })
+  self.resize_autocmd = api.nvim_create_autocmd({ "WinResized", "VimResized", "BufWinEnter", "WinClosed" }, {
+    callback = function()
+      vim.schedule(function()
+        self:sync_size()
+      end)
+    end,
+  })
+  local function watch()
+    if self.rpc then
+      if next(api.nvim_get_chan_info(self.rpc)) == nil then
+        Term.relay_exit(self.buf)
+      else
+        vim.defer_fn(watch, 1000)
+      end
+    end
+  end
+  vim.defer_fn(watch, 1000)
 end
 
 function Term:attach()
@@ -259,7 +484,7 @@ function Term:queue(kind, body, key)
   file:write(body)
   file:close()
   assert(os.rename(path .. ".tmp", path))
-  api.nvim_chan_send(self.chan, key)
+  self:send(key)
   return path, id
 end
 
@@ -310,7 +535,7 @@ function Term:apply(line, cursor, execute)
     error("the shell did not confirm the applied request")
   end
   if execute then
-    api.nvim_chan_send(self.chan, "\r")
+    self:send("\r")
   end
 end
 

@@ -10,6 +10,8 @@ local defaults = {
   cwd_sync = true, -- :lcd the terminal's windows to the shell's directory (OSC 7)
   keymaps = true, -- buffer-local <Esc> (Terminal mode), i/a/I/A and the editing keys (Normal mode)
   query_timeout = 1000, -- ms to wait for a shell query answer or apply consumption
+  persist = false, -- keep shells running in a background Neovim after this editor exits
+  sidebar_width = 36,
 }
 
 M.config = vim.deepcopy(defaults)
@@ -42,9 +44,21 @@ local function prune()
   end
 end
 
+---@param host table?
 ---@return noren.Term
-local function new_term()
-  local term = require("noren.term").new(M.config)
+local function new_term(host)
+  local term = require("noren.term").new(M.config, host)
+  local ok, err = pcall(term.show, term)
+  if not ok then
+    term:release()
+    if term:alive() then
+      vim.api.nvim_buf_delete(term.buf, { force = true })
+    end
+    if not term.host and term.io then
+      vim.fn.delete(term.io, "rf")
+    end
+    error(err)
+  end
   terms[#terms + 1] = term
   last = term
   vim.api.nvim_create_autocmd("BufEnter", {
@@ -53,7 +67,6 @@ local function new_term()
       last = term
     end,
   })
-  term:show()
   return term
 end
 
@@ -85,6 +98,99 @@ end
 function M.list()
   prune()
   return vim.list_slice(terms)
+end
+
+--- Local terminals and persistent shells that have no local terminal buffer.
+function M.entries()
+  local entries, attached = {}, {}
+  for _, term in ipairs(M.list()) do
+    local host = term.rpc and term.host or nil
+    if host then
+      attached[host.id] = true
+    end
+    entries[#entries + 1] = {
+      id = host and host.id or ("local:" .. term.buf),
+      label = term:label(),
+      cwd = term.cwd,
+      current = term == last,
+      status = term.exited and "exited" or #term:wins() == 0 and "hidden" or term.at_prompt and "prompt" or "running",
+      term = term,
+      host = host,
+    }
+  end
+  for _, host in ipairs(require("noren.host").list()) do
+    if not attached[host.id] then
+      entries[#entries + 1] = {
+        id = host.id,
+        label = vim.fs.basename(host.argv[1]),
+        cwd = host.cwd,
+        status = "detached",
+        host = host,
+      }
+    end
+  end
+  return entries
+end
+
+--- Show one session, hiding the other terminals in this tab.
+function M.select(entry)
+  for _, term in ipairs(M.list()) do
+    if term ~= entry.term and #term:wins() > 0 then
+      term:hide()
+    end
+  end
+  if entry.term and entry.term:alive() then
+    entry.term:focus()
+    return entry.term
+  elseif entry.host then
+    return new_term(entry.host)
+  end
+end
+
+local function pick(entries, prompt)
+  if #entries == 0 then
+    vim.notify("noren: no sessions", vim.log.levels.INFO)
+    return
+  end
+  vim.ui.select(entries, {
+    prompt = prompt,
+    format_item = function(entry)
+      return ("[%s] %s  %s"):format(entry.status, entry.label, entry.cwd or "")
+    end,
+  }, function(entry)
+    if entry then
+      M.select(entry)
+    end
+  end)
+end
+
+function M.switch()
+  pick(M.entries(), "Noren session")
+end
+
+function M.sessions()
+  require("noren.sidebar").toggle()
+end
+
+function M.detach(entry)
+  prune()
+  local term = entry and entry.term or not entry and (current() or last)
+  if not (term and term.rpc) then
+    vim.notify("noren: select an attached persistent session", vim.log.levels.WARN)
+    return false
+  end
+  vim.api.nvim_buf_delete(term.buf, { force = true })
+  prune()
+  return true
+end
+
+function M.reattach()
+  pick(
+    vim.tbl_filter(function(entry)
+      return entry.status == "detached"
+    end, M.entries()),
+    "Reattach Noren session"
+  )
 end
 
 return M
