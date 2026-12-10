@@ -15,3 +15,19 @@ end, { bang = true, desc = "Focus the terminal (or start one); ! always starts a
 vim.api.nvim_create_user_command("NorenToggle", function()
   require("noren").toggle()
 end, { desc = "Show or hide the terminal" })
+
+vim.api.nvim_create_user_command("NorenSwitch", function()
+  require("noren").switch()
+end, { desc = "Pick a terminal session" })
+
+vim.api.nvim_create_user_command("NorenSessions", function()
+  require("noren").sessions()
+end, { desc = "Show or focus the session sidebar" })
+
+vim.api.nvim_create_user_command("NorenDetach", function()
+  require("noren").detach()
+end, { desc = "Detach the persistent terminal" })
+
+vim.api.nvim_create_user_command("NorenReattach", function()
+  require("noren").reattach()
+end, { desc = "Pick a persistent terminal to reattach" })

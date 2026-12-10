@@ -48,7 +48,7 @@ on_cmd = ["/^Noren.*$/"]
 Or with [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
-{ "yukimemi/noren.nvim", cmd = { "Noren", "NorenToggle" } }
+{ "yukimemi/noren.nvim", cmd = { "Noren", "NorenToggle", "NorenSwitch", "NorenSessions", "NorenDetach", "NorenReattach" } }
 ```
 
 No `setup()` call is required.
@@ -59,6 +59,41 @@ No `setup()` call is required.
 | --- | --- |
 | `:Noren` | Focus the terminal, showing it if hidden, or start one. `:Noren!` always starts a new one |
 | `:NorenToggle` | Hide the terminal (the shell keeps running), or show it again |
+| `:NorenSwitch` | Pick a session, including hidden or detached terminals |
+| `:NorenSessions` | Open or focus the session sidebar; close it when already focused |
+| `:NorenDetach` | Detach the current persistent session |
+| `:NorenReattach` | Pick a detached persistent session |
+
+## Session sidebar
+
+`:Noren!` creates a separate shell with its own working directory, input line and scrollback.
+`:NorenSessions` lists the sessions in a left-hand split, with their shell, directory and status.
+Selecting a session hides the other terminals in the current tab without stopping their shells.
+
+| Key | Action |
+| --- | --- |
+| `<CR>` | Show the selected session |
+| `n` | Start a new session |
+| `r` | Refresh |
+| `d` | Detach the selected persistent session |
+| `q` | Close the sidebar |
+
+## Persistent sessions
+
+```lua
+require("noren").setup({ persist = true })
+```
+
+New shells run in a separate headless Neovim, not in the editor's terminal job.
+They keep running while your editor is closed, with their working directory, environment, unfinished commands and running
+programs intact. Use `:NorenSessions` or `:NorenReattach` from another editor to reconnect.
+No tmux or external multiplexer is required; on Windows the host starts in a hidden console.
+
+Only one editor can attach to a persistent shell at a time. The host holds a bounded log of recent terminal output
+for replay, so very old scrollback is not retained. Shells end when you run `exit` in them or their process exits.
+Persistence does not survive a machine shutdown.
+
+`persist = false` (the default) keeps the ordinary Neovim terminal jobs, which stop when Neovim exits.
 
 ## Keys
 
@@ -149,6 +184,8 @@ require("noren").setup({
   cwd_sync = true,          -- :lcd the terminal's windows to the shell's directory
   keymaps = true,           -- the keys above
   query_timeout = 1000,     -- ms to wait for a shell query answer or apply consumption
+  persist = false,          -- keep new shells running after Neovim exits
+  sidebar_width = 36,       -- session sidebar width
 })
 ```
 
@@ -165,7 +202,12 @@ require("noren").setup({
 local noren = require("noren")
 noren.open()       -- same as :Noren; noren.open(true) for :Noren!
 noren.toggle()
-noren.list()       -- running terminals
+noren.list()       -- local terminal buffers
+noren.entries()    -- local and persistent sessions
+noren.switch()     -- same as :NorenSwitch
+noren.sessions()   -- toggle or focus the sidebar
+noren.detach()
+noren.reattach()
 ```
 
 ## License

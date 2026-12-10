@@ -1,0 +1,274 @@
+local child = MiniTest.new_child_neovim()
+local other = MiniTest.new_child_neovim()
+local eq = MiniTest.expect.equality
+local state_dir
+
+local function start()
+  child.start({ "-u", "NONE" })
+  child.lua(
+    [[
+    vim.opt.runtimepath:prepend(vim.fn.getcwd())
+    vim.env.XDG_STATE_HOME = ...
+    vim.cmd('runtime plugin/noren.lua')
+    if vim.fn.has('win32') == 1 then
+      local ffi = require('ffi')
+      ffi.cdef('int SetStdHandle(unsigned long, void*);')
+      for _, handle in ipairs({ 0xFFFFFFF6, 0xFFFFFFF5, 0xFFFFFFF4 }) do
+        ffi.C.SetStdHandle(handle, nil)
+      end
+    end
+  ]],
+    { state_dir }
+  )
+end
+
+local T = MiniTest.new_set({
+  hooks = {
+    pre_case = function()
+      state_dir = vim.fn.tempname()
+      start()
+    end,
+    post_case = function()
+      other.stop()
+      if not child.is_running() then
+        start()
+      end
+      child.lua([[
+        local host = require('noren.host')
+        for _, info in ipairs(host.list()) do
+          local rpc = host.connect(info)
+          if rpc then
+            vim.rpcnotify(rpc, 'nvim_exec_lua', 'return _G.noren_stop()', {})
+            vim.fn.chanclose(rpc)
+          end
+        end
+        vim.wait(5000, function() return #host.list() == 0 end, 20)
+      ]])
+      child.stop()
+      vim.fn.delete(state_dir, "rf")
+    end,
+  },
+})
+
+local function wait(expr)
+  local deadline = vim.uv.hrtime() + 20e9
+  repeat
+    if child.lua_get(expr) then
+      return
+    end
+    vim.uv.sleep(20)
+  until vim.uv.hrtime() > deadline
+  error("timed out waiting for " .. expr)
+end
+
+local function setup(persist)
+  if vim.fn.executable("pwsh") == 0 then
+    MiniTest.skip("pwsh is not installed")
+  end
+  child.lua(
+    [[
+    local script = require('noren.shell').pwsh_script:gsub("'", "''")
+    require('noren').setup({
+      shell = { 'pwsh', '-NoLogo', '-NoProfile', '-NoExit', '-Command',
+        "Set-PSReadLineOption -PredictionSource None -HistorySaveStyle SaveNothing; function global:prompt { 'PS> ' }; . '" .. script .. "'" },
+      shell_integration = false,
+      start_insert = false,
+      persist = ...,
+    })
+  ]],
+    { persist }
+  )
+end
+
+T["sidebar switches between independent shells"] = function()
+  setup(false)
+  child.cmd("Noren")
+  wait('require("noren").list()[1].at_prompt')
+  local first = child.api.nvim_get_current_buf()
+  child.cmd("Noren!")
+  wait('require("noren").list()[2].at_prompt')
+  local second = child.api.nvim_get_current_buf()
+  eq(first == second, false)
+
+  child.cmd("NorenSessions")
+  eq(child.lua_get("vim.bo.filetype"), "noren-sidebar")
+  local sidebar = child.api.nvim_get_current_win()
+  local sidebar_right = child.api.nvim_win_get_position(sidebar)[2] + child.api.nvim_win_get_width(sidebar)
+  eq(child.lua_get('#require("noren").entries()'), 2)
+  child.api.nvim_win_set_cursor(0, { 3, 5 })
+  vim.uv.sleep(650)
+  eq(child.api.nvim_win_get_cursor(0), { 3, 5 })
+  child.api.nvim_win_set_cursor(0, { 2, 0 })
+  child.type_keys("<CR>")
+  eq(child.api.nvim_get_current_buf(), first)
+  eq(child.lua_get('#require("noren").list()[2]:wins()'), 0)
+  eq(child.api.nvim_win_is_valid(sidebar), true)
+  eq(child.api.nvim_win_get_position(0)[2] >= sidebar_right, true)
+  child.cmd("Noren")
+  eq(child.api.nvim_get_current_buf(), first)
+
+  child.cmd("NorenSessions")
+  child.type_keys("n")
+  wait('#require("noren").list() == 3 and require("noren").list()[3].at_prompt')
+  child.cmd("NorenSessions")
+  child.type_keys("q")
+  eq(child.lua_get("vim.bo.filetype == 'noren-sidebar'"), false)
+  eq(child.lua_get('#require("noren").list()'), 3)
+end
+
+T["reopening a shell skips unreported and deleted working directories"] = function()
+  child.lua([[
+    local root = vim.fn.getcwd()
+    local initial = vim.fn.tempname()
+    vim.fn.mkdir(initial, "p")
+    vim.cmd.cd(vim.fn.fnameescape(initial))
+    require("noren").setup({
+      shell = { vim.v.progpath, "--headless", "-u", "NONE" },
+      shell_integration = false,
+      start_insert = false,
+    })
+    _G.term = require("noren.term").new(require("noren").config)
+    vim.cmd.cd(vim.fn.fnameescape(root))
+    _G.term:show()
+    _G.initial, _G.root = initial, root
+  ]])
+  child.lua([[
+    _G.term:hide()
+    vim.cmd.cd(vim.fn.fnameescape(_G.root))
+    _G.term:show()
+  ]])
+  eq(child.lua_get("vim.uv.fs_realpath(vim.fn.getcwd())"), child.lua_get("vim.uv.fs_realpath(_G.root)"))
+  child.lua([[
+    _G.term:hide()
+    assert(vim.fn.delete(_G.initial, "rf") == 0)
+    _G.term:show()
+  ]])
+  eq(child.api.nvim_get_current_buf(), child.lua_get("_G.term.buf"))
+  eq(child.lua_get("vim.uv.fs_realpath(vim.fn.getcwd())"), child.lua_get("vim.uv.fs_realpath(_G.root)"))
+  child.lua([[
+    local reported = vim.fn.tempname()
+    vim.fn.mkdir(reported, "p")
+    local path = reported:gsub("\\", "/")
+    if path:match("^%a:") then
+      path = "/" .. path
+    end
+    _G.term:on_request("\27]7;file://localhost" .. path, { 1, 0 })
+    assert(vim.uv.fs_realpath(vim.fn.getcwd()) == vim.uv.fs_realpath(reported))
+    _G.term:hide()
+    assert(vim.fn.delete(reported, "rf") == 0)
+    _G.term:show()
+  ]])
+  eq(child.api.nvim_get_current_buf(), child.lua_get("_G.term.buf"))
+  eq(child.lua_get("vim.uv.fs_realpath(vim.fn.getcwd())"), child.lua_get("vim.uv.fs_realpath(_G.root)"))
+end
+
+T["persistent shell retains its draft and runs after editor exit"] = function()
+  setup(true)
+  child.cmd("Noren")
+  wait('require("noren").list()[1].at_prompt and require("noren").list()[1].integrated')
+  local id = child.lua_get('require("noren").entries()[1].id')
+  other.start({ "-u", "NONE" })
+  other.lua("vim.opt.runtimepath:prepend(vim.fn.getcwd()); vim.env.XDG_STATE_HOME = ...", { state_dir })
+  eq(other.lua_get('require("noren").entries()[1].status'), "attached elsewhere")
+  local dir = vim.fs.joinpath(state_dir, "changed cwd")
+  vim.fn.mkdir(dir, "p")
+  child.lua(
+    [[
+    local dir = (...):gsub("'", "''")
+    require('noren').list()[1]:apply("Set-Location '" .. dir .. "'", -1, true)
+  ]],
+    { dir }
+  )
+  wait(('vim.uv.fs_realpath(require("noren").list()[1].cwd) == vim.uv.fs_realpath(%q)'):format(dir))
+  wait('require("noren").list()[1].at_prompt')
+  child.lua([[
+    local term = require('noren').list()[1]
+    term:apply('echo unfinished', 5)
+  ]])
+  eq(child.lua_get('require("noren").list()[1]:query()'), { line = "echo unfinished", cursor = 5 })
+  child.cmd("NorenDetach")
+  eq(child.lua_get('#require("noren").list()'), 0)
+  eq(child.lua_get('require("noren").entries()[1].status'), "detached")
+  eq(other.lua_get('require("noren").entries()[1].status'), "detached")
+  eq(other.lua_get('vim.uv.fs_realpath(require("noren").entries()[1].cwd)'), vim.uv.fs_realpath(dir))
+  other.lua("_G.detached = require('noren').entries()[1]")
+
+  child.cmd("NorenSessions")
+  child.api.nvim_win_set_cursor(0, { 2, 0 })
+  child.type_keys("<CR>")
+  wait('require("noren").list()[1].at_prompt and require("noren").list()[1].integrated')
+  other.lua([[
+    local noren = require("noren")
+    noren.setup({
+      shell = { vim.v.progpath, "--headless", "-u", "NONE" },
+      shell_integration = false,
+      start_insert = false,
+    })
+    local active = noren.open()
+    local win = vim.api.nvim_get_current_win()
+    local ok = pcall(noren.select, _G.detached)
+    assert(not ok)
+    assert(vim.api.nvim_get_current_win() == win and vim.api.nvim_get_current_buf() == active.buf)
+    assert(#active:wins() == 1)
+  ]])
+  eq(child.lua_get('require("noren").list()[1]:query()'), { line = "echo unfinished", cursor = 5 })
+  child.type_keys("A")
+  wait('vim.api.nvim_get_mode().mode == "t"')
+  child.type_keys("X", "<Esc>")
+  wait('vim.api.nvim_get_mode().mode == "nt"')
+  eq(child.lua_get('require("noren").list()[1]:query()'), { line = "echo unfinishedX", cursor = 16 })
+  child.lua([[
+    local term = require('noren').list()[1]
+    term:apply('Start-Sleep -Seconds 2; Write-Output "noren-survived"', -1, true)
+  ]])
+  wait('not require("noren").list()[1].at_prompt')
+  child.stop()
+  start()
+  setup(true)
+  eq(child.lua_get('require("noren").entries()[1].id'), id)
+  wait('require("noren").entries()[1].status == "detached"')
+  child.lua([[
+    vim.ui.select = function(items, _, on_choice) on_choice(items[1]) end
+    vim.cmd('NorenReattach')
+  ]])
+  wait('require("noren").list()[1].at_prompt')
+  wait([[table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n'):find('\nnoren-survived\n', 1, true) ~= nil]])
+  eq(child.lua_get('require("noren").list()[1]:query().line'), "")
+  child.lua([[require('noren').list()[1]:apply('exit', -1, true)]])
+  wait('#require("noren").entries() == 0')
+end
+
+T["reattachment retains prompt state after log truncation"] = function()
+  setup(true)
+  child.cmd("Noren")
+  wait('require("noren").list()[1].at_prompt')
+  child.lua([[
+    local term = require('noren').list()[1]
+    -- Emit a prompt marker followed by enough output to evict it, without
+    -- allowing PSReadLine to emit another prompt before reattachment.
+    term:apply('[Console]::Write("`e]133;B`a"); [Console]::Write(("x" * 1000 + "`n") * 5000); Write-Output "noren-flood-end"; Start-Sleep -Seconds 120', -1, true)
+  ]])
+  child.cmd("NorenDetach")
+  child.lua([[
+    vim.ui.select = function(items, _, on_choice) on_choice(items[1]) end
+  ]])
+  -- Wait for the detached host to receive the tail of the flood.
+  wait([=[(function()
+    local host = require('noren.host')
+    local rpc = host.connect(host.list()[1])
+    local found = vim.rpcrequest(rpc, 'nvim_exec_lua', [[
+      for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+        if vim.bo[buf].buftype == 'terminal' then
+          return vim.tbl_contains(vim.api.nvim_buf_get_lines(buf, -20, -1, false), 'noren-flood-end')
+        end
+      end
+    ]], {})
+    vim.fn.chanclose(rpc)
+    return found
+  end)()]=])
+  child.cmd("NorenReattach")
+  wait('require("noren").list()[1].at_prompt')
+  eq(child.lua_get('require("noren").list()[1].input_start == nil'), true)
+end
+
+return T
