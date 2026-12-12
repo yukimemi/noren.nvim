@@ -323,6 +323,27 @@ T["toggle skips a detached host that accepts IPC but does not reply"] = function
   eq(vim.fn.readfile(result)[1] == id, false)
 end
 
+T["failed initial attach stops the newly started shell"] = function()
+  setup(true)
+  child.lua_notify([[
+    local host = require("noren.host")
+    local connect = host.connect
+    host.connect = function(info)
+      _G.started = info
+      local rpc = assert(connect(info))
+      vim.rpcnotify(rpc, "nvim_exec_lua", "vim.uv.sleep(2000)", {})
+      return rpc
+    end
+    local ok, err = pcall(vim.cmd, "Noren!")
+    _G.start_error = not ok and tostring(err) or ""
+    host.connect = connect
+  ]])
+  wait("_G.start_error ~= nil")
+  eq(child.lua_get([[string.find(_G.start_error, "timed out waiting for the session", 1, true) ~= nil]]), true)
+  eq(child.lua_get('#require("noren").entries()'), 0)
+  wait("select(3, vim.uv.kill(_G.started.pid, 0)) == 'ESRCH'")
+end
+
 T["toggle opens a new shell when a detached candidate is already claimed"] = function()
   setup(true)
   child.cmd("Noren")

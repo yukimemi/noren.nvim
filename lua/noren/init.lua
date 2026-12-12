@@ -84,7 +84,13 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
 ---@return noren.Term?, string?
 local function new_term(host)
   local term = require("noren.term").new(M.config, host)
-  local ok, shown, err = pcall(term.show, term)
+  local ok, shown, err = pcall(function()
+    local visible, show_err = term:show()
+    if visible and not host and term.host then
+      return require("noren.host").accept(term.host)
+    end
+    return visible, show_err
+  end)
   if not ok or not shown then
     -- Closing the channel also releases any claim, without waiting for the host.
     term.host_chan = nil
@@ -92,7 +98,9 @@ local function new_term(host)
     if term:alive() then
       vim.api.nvim_buf_delete(term.buf, { force = true })
     end
-    if not term.host and term.io then
+    if not host and term.host then
+      require("noren.host").cancel_startup(term.host)
+    elseif not term.host and term.io then
       vim.fn.delete(term.io, "rf")
     end
     if not ok then
