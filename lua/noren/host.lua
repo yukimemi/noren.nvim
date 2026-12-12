@@ -38,6 +38,34 @@ local function valid_id(id)
   return type(id) == "string" and id:match("^%d+%-%d+$") ~= nil
 end
 
+function M.last_used()
+  local id = read_file(vim.fs.joinpath(dir(), "last-used"))
+  return valid_id(id) and id or nil
+end
+
+function M.remember(id)
+  local file = vim.fs.joinpath(dir(), "last-used")
+  local fd, tmp = uv.fs_mkstemp(file .. ".XXXXXX")
+  if not fd then
+    return
+  end
+  local written = uv.fs_write(fd, id, 0)
+  local closed = uv.fs_close(fd)
+  if written ~= #id or not closed or not uv.fs_rename(tmp, file) then
+    uv.fs_unlink(tmp)
+  end
+end
+
+function M.status(id)
+  local text = read_file(vim.fs.joinpath(path(id), "status.json"))
+  if text then
+    local ok, data = pcall(vim.json.decode, text)
+    if ok and type(data) == "table" then
+      return data
+    end
+  end
+end
+
 local function read_info(id)
   local text = read_file(vim.fs.joinpath(path(id), "info.json"))
   if not text then
@@ -54,16 +82,15 @@ local function read_info(id)
     and type(info.pipe) == "string"
     and type(info.cwd) == "string"
     and type(info.argv) == "table"
+    and type(info.argv[1]) == "string"
+    and info.argv[1] ~= ""
     and info.io == vim.fs.joinpath(path(id), "io")
     and type(info.started) == "number"
   then
-    local status = read_file(vim.fs.joinpath(path(id), "status.json"))
+    local status = M.status(id)
     if status then
-      local decoded, data = pcall(vim.json.decode, status)
-      if decoded and type(data) == "table" then
-        info.attached = data.attached == true
-        info.cwd_uri = type(data.cwd_uri) == "string" and data.cwd_uri or nil
-      end
+      info.attached = status.attached == true
+      info.cwd_uri = type(status.cwd_uri) == "string" and status.cwd_uri or nil
     end
     return info
   end
@@ -73,7 +100,7 @@ local function forget(id)
   fn.delete(path(id), "rf")
 end
 
---- Start a background host and wait for it to publish its RPC address.
+--- Start an unclaimed background host and wait for it to publish its RPC address.
 ---@param argv string[]
 ---@param env table<string, string>?
 ---@param cwd string
@@ -160,13 +187,7 @@ function M.spawn(argv, env, cwd, width, height)
     return info ~= nil or failure ~= nil or uv.fs_stat(exit_file(id)) ~= nil
   end, 25)
   if info and not failure then
-    -- The daemon watches for this acknowledgement; if the launching editor disappears
-    -- before acknowledging registration, the daemon will stop the unclaimed shell.
-    local f = io.open(vim.fs.joinpath(session, "accepted"), "wb")
-    if f then
-      f:close()
-      return info
-    end
+    return info
   end
   -- Removing the entire startup directory cancels even a Windows host that starts late.
   -- An already-started daemon also watches for cancellation until acknowledged.
@@ -180,6 +201,21 @@ function M.spawn(argv, env, cwd, width, height)
     pcall(process.kill, process, 15)
   end
   return nil, failure or "the host did not start the shell"
+end
+
+--- Keep a fresh shell alive only after the launching editor can show it.
+function M.accept(info)
+  local fd, err = uv.fs_open(vim.fs.joinpath(path(info.id), "accepted"), "w", 384)
+  if not fd then
+    return nil, "noren: could not register the session: " .. tostring(err)
+  end
+  uv.fs_close(fd)
+  return true
+end
+
+--- Cancel an unacknowledged startup; the daemon stops its own shell.
+function M.cancel_startup(info)
+  forget(info.id)
 end
 
 ---@param info noren.Host

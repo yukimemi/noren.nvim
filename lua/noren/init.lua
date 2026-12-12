@@ -44,27 +44,79 @@ local function prune()
   end
 end
 
----@param host table?
----@return noren.Term
+local function mark_used(term)
+  last = term
+  if term.rpc then
+    require("noren.host").remember(term.host.id)
+  end
+end
+
+-- Let responsive hosts publish detached status and then close their connections.
+-- Wait only for local channel closures, never for registry I/O during shutdown.
+local DETACH_ON_LEAVE = [[
+  local chan = ...
+  _G.noren_detach(chan)
+  vim.fn.chanclose(chan)
+]]
+
+vim.api.nvim_create_autocmd("VimLeavePre", {
+  callback = function()
+    local pending = {}
+    for _, term in ipairs(terms) do
+      if term.rpc and term.host_chan then
+        local ok, sent = pcall(vim.rpcnotify, term.rpc, "nvim_exec_lua", DETACH_ON_LEAVE, { term.host_chan })
+        if ok and sent ~= false then
+          pending[term.rpc] = true
+        end
+      end
+    end
+    if next(pending) then
+      vim.wait(200, function()
+        for rpc in pairs(pending) do
+          if not next(vim.api.nvim_get_chan_info(rpc)) then
+            pending[rpc] = nil
+          end
+        end
+        return next(pending) == nil
+      end, 10)
+    end
+  end,
+})
+
+---@param host noren.Host?
+---@return noren.Term?, string?, boolean? interrupted
 local function new_term(host)
   local term = require("noren.term").new(M.config, host)
-  local ok, err = pcall(term.show, term)
-  if not ok then
+  local ok, shown, err, interrupted = pcall(function()
+    local visible, show_err, was_interrupted = term:show()
+    if visible and not host and term.host then
+      return require("noren.host").accept(term.host)
+    end
+    return visible, show_err, was_interrupted
+  end)
+  if not ok or not shown then
+    -- Closing the channel also releases any claim, without waiting for the host.
+    term.host_chan = nil
     term:release()
     if term:alive() then
       vim.api.nvim_buf_delete(term.buf, { force = true })
     end
-    if not term.host and term.io then
+    if not host and term.host then
+      require("noren.host").cancel_startup(term.host)
+    elseif not term.host and term.io then
       vim.fn.delete(term.io, "rf")
     end
-    error(err)
+    if not ok then
+      error(shown)
+    end
+    return nil, err, interrupted
   end
   terms[#terms + 1] = term
-  last = term
+  mark_used(term)
   vim.api.nvim_create_autocmd("BufEnter", {
     buffer = term.buf,
     callback = function()
-      last = term
+      mark_used(term)
     end,
   })
   return term
@@ -76,22 +128,10 @@ end
 function M.open(new)
   prune()
   if new or not last then
-    return new_term()
+    return assert(new_term())
   end
   last:focus()
   return last
-end
-
---- Hide the terminal in the current window, or show/hide the most recent one.
----@return noren.Term?
-function M.toggle()
-  prune()
-  local term = current() or last
-  if term and #term:wins() > 0 then
-    term:hide()
-    return term
-  end
-  return M.open()
 end
 
 ---@return noren.Term[]
@@ -143,7 +183,7 @@ function M.select(entry)
     selected = entry.term
     selected:focus()
   elseif entry.host then
-    selected = new_term(entry.host)
+    selected = assert(new_term(entry.host))
   else
     return
   end
@@ -192,13 +232,56 @@ function M.detach(entry)
   return true
 end
 
+local function detached_entries(entries)
+  return vim.tbl_filter(function(entry)
+    return entry.status == "detached"
+  end, entries)
+end
+
 function M.reattach()
-  pick(
-    vim.tbl_filter(function(entry)
-      return entry.status == "detached"
-    end, M.entries()),
-    "Reattach Noren session"
-  )
+  pick(detached_entries(M.entries()), "Reattach Noren session")
+end
+
+--- Toggle the local terminal, or recover a persistent session before starting a new one.
+---@return noren.Term?
+function M.toggle()
+  prune()
+  local term = current() or last
+  if term then
+    if #term:wins() > 0 then
+      term:hide()
+    else
+      term:focus()
+    end
+    return term
+  end
+
+  if M.config.persist then
+    local entries = M.entries()
+    local previous = #entries > 0 and require("noren.host").last_used()
+    for i, entry in ipairs(entries) do
+      if entry.id == previous then
+        -- A restarting editor can see a stale attached status; let the host arbitrate.
+        local resumed, _, interrupted = new_term(entry.host)
+        if resumed or interrupted then
+          return resumed
+        end
+        table.remove(entries, i)
+        break
+      end
+    end
+    local detached = detached_entries(entries)
+    if #detached == 1 then
+      local resumed, _, interrupted = new_term(detached[1].host)
+      if resumed or interrupted then
+        return resumed
+      end
+    elseif #detached > 1 then
+      pick(detached, "Reattach Noren session")
+      return
+    end
+  end
+  return assert(new_term())
 end
 
 return M
