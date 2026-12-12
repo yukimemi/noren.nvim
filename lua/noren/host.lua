@@ -38,6 +38,24 @@ local function valid_id(id)
   return type(id) == "string" and id:match("^%d+%-%d+$") ~= nil
 end
 
+function M.last_used()
+  local id = read_file(vim.fs.joinpath(dir(), "last-used"))
+  return valid_id(id) and id or nil
+end
+
+function M.remember(id)
+  local file = vim.fs.joinpath(dir(), "last-used")
+  local fd, tmp = uv.fs_mkstemp(file .. ".XXXXXX")
+  if not fd then
+    return
+  end
+  local written = uv.fs_write(fd, id, 0)
+  local closed = uv.fs_close(fd)
+  if written ~= #id or not closed or not uv.fs_rename(tmp, file) then
+    uv.fs_unlink(tmp)
+  end
+end
+
 local function read_info(id)
   local text = read_file(vim.fs.joinpath(path(id), "info.json"))
   if not text then

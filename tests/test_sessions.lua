@@ -225,17 +225,91 @@ T["persistent shell retains its draft and runs after editor exit"] = function()
   child.stop()
   start()
   setup(true)
-  eq(child.lua_get('require("noren").entries()[1].id'), id)
-  wait('require("noren").entries()[1].status == "detached"')
-  child.lua([[
-    vim.ui.select = function(items, _, on_choice) on_choice(items[1]) end
-    vim.cmd('NorenReattach')
-  ]])
+  child.cmd("NorenToggle")
+  eq(child.lua_get('require("noren").list()[1].host.id'), id)
   wait('require("noren").list()[1].at_prompt')
   wait([[table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n'):find('\nnoren-survived\n', 1, true) ~= nil]])
   eq(child.lua_get('require("noren").list()[1]:query().line'), "")
   child.lua([[require('noren').list()[1]:apply('exit', -1, true)]])
   wait('#require("noren").entries() == 0')
+end
+
+T["toggle after editor restart recovers the last-used shell, not the newest"] = function()
+  setup(true)
+  child.cmd("NorenToggle")
+  local first = child.lua_get('require("noren").list()[1].host.id')
+  child.cmd("Noren!")
+  local second = child.lua_get('require("noren").list()[2].host.id')
+  eq(first == second, false)
+  child.lua([[vim.api.nvim_set_current_win(require("noren").list()[1]:wins()[1])]])
+
+  child.stop()
+  start()
+  setup(true)
+  child.cmd("NorenToggle")
+  eq(child.lua_get('require("noren").list()[1].host.id'), first)
+  local buf = child.api.nvim_get_current_buf()
+  child.cmd("NorenToggle")
+  eq(#child.fn.win_findbuf(buf), 0)
+  child.cmd("NorenToggle")
+  eq(child.api.nvim_get_current_buf(), buf)
+  eq(child.lua_get('#require("noren").entries()'), 2)
+end
+
+T["toggle offers detached shells when the last-used shell has exited"] = function()
+  setup(true)
+  child.cmd("Noren")
+  local first = child.lua_get('require("noren").list()[1].host.id')
+  child.cmd("Noren!")
+  local second = child.lua_get('require("noren").list()[2].host.id')
+  child.cmd("Noren!")
+  wait('require("noren").list()[3].at_prompt')
+  child.lua([[
+    local noren = require("noren")
+    -- Keep closing the third window from focusing another terminal.
+    noren.select(noren.entries()[3]):apply("exit", -1, true)
+  ]])
+  wait('#require("noren").entries() == 2')
+
+  child.stop()
+  start()
+  setup(true)
+  child.lua([[
+    vim.ui.select = function(items, _, on_choice)
+      _G.offered = vim.tbl_map(function(entry) return entry.id end, items)
+      table.sort(_G.offered)
+      _G.choose = on_choice
+      _G.items = items
+    end
+  ]])
+  child.cmd("NorenToggle")
+  local expected = { first, second }
+  table.sort(expected)
+  eq(child.lua_get("_G.offered"), expected)
+  child.lua("_G.choose(nil)")
+  eq(child.lua_get('#require("noren").list()'), 0)
+  eq(child.lua_get('#require("noren").entries()'), 2)
+
+  child.cmd("NorenToggle")
+  child.lua(
+    [[
+    local id = ...
+    for _, entry in ipairs(_G.items) do
+      if entry.id == id then
+        _G.choose(entry)
+        break
+      end
+    end
+  ]],
+    { second }
+  )
+  eq(child.lua_get('require("noren").list()[1].host.id'), second)
+
+  other.start({ "-u", "NONE" })
+  other.lua("vim.opt.runtimepath:prepend(vim.fn.getcwd()); vim.env.XDG_STATE_HOME = ...", { state_dir })
+  other.lua([[require("noren").setup({ persist = true, start_insert = false }); require("noren").toggle()]])
+  eq(other.lua_get('require("noren").list()[1].host.id'), first)
+  eq(other.lua_get('#require("noren").entries()'), 2)
 end
 
 T["reattachment retains prompt state after log truncation"] = function()

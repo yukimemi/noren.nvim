@@ -44,6 +44,24 @@ local function prune()
   end
 end
 
+local function mark_used(term)
+  last = term
+  if term.rpc then
+    require("noren.host").remember(term.host.id)
+  end
+end
+
+-- Release the daemon's claim before exit rather than waiting for its disconnect poll.
+vim.api.nvim_create_autocmd("VimLeavePre", {
+  callback = function()
+    for _, term in ipairs(terms) do
+      if term.rpc then
+        term:release()
+      end
+    end
+  end,
+})
+
 ---@param host table?
 ---@return noren.Term
 local function new_term(host)
@@ -60,11 +78,11 @@ local function new_term(host)
     error(err)
   end
   terms[#terms + 1] = term
-  last = term
+  mark_used(term)
   vim.api.nvim_create_autocmd("BufEnter", {
     buffer = term.buf,
     callback = function()
-      last = term
+      mark_used(term)
     end,
   })
   return term
@@ -80,18 +98,6 @@ function M.open(new)
   end
   last:focus()
   return last
-end
-
---- Hide the terminal in the current window, or show/hide the most recent one.
----@return noren.Term?
-function M.toggle()
-  prune()
-  local term = current() or last
-  if term and #term:wins() > 0 then
-    term:hide()
-    return term
-  end
-  return M.open()
 end
 
 ---@return noren.Term[]
@@ -192,13 +198,46 @@ function M.detach(entry)
   return true
 end
 
+local function detached_entries()
+  return vim.tbl_filter(function(entry)
+    return entry.status == "detached"
+  end, M.entries())
+end
+
 function M.reattach()
-  pick(
-    vim.tbl_filter(function(entry)
-      return entry.status == "detached"
-    end, M.entries()),
-    "Reattach Noren session"
-  )
+  pick(detached_entries(), "Reattach Noren session")
+end
+
+--- Toggle the local terminal, or recover a persistent session before starting a new one.
+---@return noren.Term?
+function M.toggle()
+  prune()
+  local term = current() or last
+  if term then
+    if #term:wins() > 0 then
+      term:hide()
+    else
+      term:focus()
+    end
+    return term
+  end
+
+  if M.config.persist then
+    local entries = detached_entries()
+    if #entries == 1 then
+      return M.select(entries[1])
+    elseif #entries > 1 then
+      local previous = require("noren.host").last_used()
+      for _, entry in ipairs(entries) do
+        if entry.id == previous then
+          return M.select(entry)
+        end
+      end
+      pick(entries, "Reattach Noren session")
+      return
+    end
+  end
+  return new_term()
 end
 
 return M

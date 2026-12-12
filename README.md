@@ -58,7 +58,7 @@ No `setup()` call is required.
 | Command | Action |
 | --- | --- |
 | `:Noren` | Focus the terminal, showing it if hidden, or start one. `:Noren!` always starts a new one |
-| `:NorenToggle` | Hide the terminal (the shell keeps running), or show it again |
+| `:NorenToggle` | Hide or show the terminal. With `persist = true` and no terminal attached to this editor, try to reconnect before starting a new shell |
 | `:NorenSwitch` | Pick a session, including hidden or detached terminals |
 | `:NorenSessions` | Open or focus the session sidebar; close it when already focused |
 | `:NorenDetach` | Detach the current persistent session |
@@ -86,8 +86,12 @@ require("noren").setup({ persist = true })
 
 New shells run in a separate headless Neovim, not in the editor's terminal job.
 They keep running while your editor is closed, with their working directory, environment, unfinished commands and running
-programs intact. Use `:NorenSessions` or `:NorenReattach` from another editor to reconnect.
-No tmux or external multiplexer is required; on Windows the host starts in a hidden console.
+programs intact. No tmux or external multiplexer is required; on Windows the host starts in a hidden console.
+
+After restarting Neovim, `:NorenToggle` reconnects to the last-used session if it is detached.
+Otherwise, it reconnects to the only detached session, offers a picker if there are several, or starts a new
+shell if there are none. Canceling the picker does not start a shell. Use `:NorenSessions` or `:NorenReattach`
+to choose a specific session, or `:Noren!` to explicitly start a new shell.
 
 Only one editor can attach to a persistent shell at a time. The host holds a bounded log of recent terminal output
 for replay, so very old scrollback is not retained. Shells end when you run `exit` in them or their process exits.
