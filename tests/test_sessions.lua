@@ -323,6 +323,25 @@ T["toggle skips a detached host that accepts IPC but does not reply"] = function
   eq(vim.fn.readfile(result)[1] == id, false)
 end
 
+T["interrupting automatic reattachment does not start a new shell"] = function()
+  setup(true)
+  child.cmd("Noren")
+  local id = child.lua_get('require("noren").list()[1].host.id')
+  child.cmd("NorenDetach")
+  local resume = block_host()
+  child.lua_notify([[
+    vim.defer_fn(function()
+      vim.api.nvim_input("<C-c>")
+    end, 100)
+    vim.cmd("NorenToggle")
+    _G.toggle_finished = true
+  ]])
+  wait("_G.toggle_finished == true")
+  vim.fn.writefile({}, resume)
+  eq(child.lua_get('#require("noren").list()'), 0)
+  eq(child.lua_get('vim.tbl_map(function(entry) return entry.id end, require("noren").entries())'), { id })
+end
+
 T["failed initial attach stops the newly started shell"] = function()
   setup(true)
   child.lua_notify([[
@@ -376,8 +395,22 @@ T["toggle opens a shell when the only registered session cannot be reached"] = f
       started = 0,
     }) }, vim.fs.joinpath(dir, "info.json"))
     vim.fn.writefile({}, vim.fs.joinpath(dir, "accepted"))
+    local malformed_id = vim.fn.getpid() .. "-1"
+    local malformed_dir = vim.fs.joinpath(vim.fs.dirname(dir), malformed_id)
+    vim.fn.mkdir(malformed_dir, "p")
+    vim.fn.writefile({ vim.json.encode({
+      id = malformed_id,
+      pid = vim.fn.getpid(),
+      pipe = vim.v.servername,
+      cwd = vim.fn.getcwd(),
+      argv = {},
+      io = vim.fs.joinpath(malformed_dir, "io"),
+      started = 0,
+    }) }, vim.fs.joinpath(malformed_dir, "info.json"))
+    vim.fn.writefile({}, vim.fs.joinpath(malformed_dir, "accepted"))
     _G.stale = id
   ]])
+  eq(child.lua_get('#require("noren").entries()'), 1)
   eq(child.lua_get('require("noren").entries()[1].status'), "detached")
   child.cmd("NorenToggle")
   local entry = child.lua_get([[

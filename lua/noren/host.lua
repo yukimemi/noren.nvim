@@ -82,6 +82,8 @@ local function read_info(id)
     and type(info.pipe) == "string"
     and type(info.cwd) == "string"
     and type(info.argv) == "table"
+    and type(info.argv[1]) == "string"
+    and info.argv[1] ~= ""
     and info.io == vim.fs.joinpath(path(id), "io")
     and type(info.started) == "number"
   then

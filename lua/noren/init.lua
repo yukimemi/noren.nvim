@@ -81,15 +81,15 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
 })
 
 ---@param host noren.Host?
----@return noren.Term?, string?
+---@return noren.Term?, string?, boolean? interrupted
 local function new_term(host)
   local term = require("noren.term").new(M.config, host)
-  local ok, shown, err = pcall(function()
-    local visible, show_err = term:show()
+  local ok, shown, err, interrupted = pcall(function()
+    local visible, show_err, was_interrupted = term:show()
     if visible and not host and term.host then
       return require("noren.host").accept(term.host)
     end
-    return visible, show_err
+    return visible, show_err, was_interrupted
   end)
   if not ok or not shown then
     -- Closing the channel also releases any claim, without waiting for the host.
@@ -106,7 +106,7 @@ local function new_term(host)
     if not ok then
       error(shown)
     end
-    return nil, err
+    return nil, err, interrupted
   end
   terms[#terms + 1] = term
   mark_used(term)
@@ -255,12 +255,13 @@ function M.toggle()
 
   if M.config.persist then
     local entries = detached_entries()
+    local _, interrupted
     if #entries > 1 then
       local previous = require("noren.host").last_used()
       for i, entry in ipairs(entries) do
         if entry.id == previous then
-          term = new_term(entry.host)
-          if term then
+          term, _, interrupted = new_term(entry.host)
+          if term or interrupted then
             return term
           end
           table.remove(entries, i)
@@ -269,8 +270,8 @@ function M.toggle()
       end
     end
     if #entries == 1 then
-      term = new_term(entries[1].host)
-      if term then
+      term, _, interrupted = new_term(entries[1].host)
+      if term or interrupted then
         return term
       end
     elseif #entries > 1 then

@@ -124,9 +124,9 @@ end
 --- Show the terminal in a new window and focus it, starting the shell on first use.
 function Term:show()
   if not self.chan and (self.host or self.config.persist) then
-    local ok, err = self:start_persistent()
+    local ok, err, interrupted = self:start_persistent()
     if not ok then
-      return nil, err
+      return nil, err, interrupted
     end
   end
   self:open_win()
@@ -309,7 +309,7 @@ local function claim(self)
   end
 
   local send = true
-  local reached = vim.wait(1500, function()
+  local reached, wait_status = vim.wait(1500, function()
     local result = self.claim_result
     if result then
       if not result.state.repaint then
@@ -331,7 +331,9 @@ local function claim(self)
 
   local result = self.claim_result
   self.claim_result = nil
-  if not reached then
+  if wait_status == -2 then
+    return nil, "noren: attachment interrupted", true
+  elseif not reached then
     return nil, "noren: timed out waiting for the session"
   elseif not result then
     return nil, "noren: the session is no longer reachable"
@@ -363,9 +365,9 @@ function Term:start_persistent()
   end
   self.pending_output = {}
   relays[self.buf] = self
-  local state, claim_err = claim(self)
+  local state, claim_err, interrupted = claim(self)
   if not state then
-    return nil, claim_err
+    return nil, claim_err, interrupted
   end
 
   local function fit(seg)
