@@ -60,7 +60,7 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
       if term.rpc and term.host_chan then
         local ok, sent =
           pcall(vim.rpcnotify, term.rpc, "nvim_exec_lua", "return _G.noren_detach(...)", { term.host_chan })
-        if ok and sent then
+        if ok and sent ~= false then
           pending[term.host.id] = true
         end
       end
@@ -81,13 +81,13 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
 })
 
 ---@param host noren.Host?
----@param rpc integer?
----@return noren.Term
-local function new_term(host, rpc)
+---@return noren.Term?, string?
+local function new_term(host)
   local term = require("noren.term").new(M.config, host)
-  term.rpc = rpc
-  local ok, err = pcall(term.show, term)
-  if not ok then
+  local ok, shown, err = pcall(term.show, term)
+  if not ok or not shown then
+    -- Closing the channel also releases any claim, without waiting for the host.
+    term.host_chan = nil
     term:release()
     if term:alive() then
       vim.api.nvim_buf_delete(term.buf, { force = true })
@@ -95,7 +95,10 @@ local function new_term(host, rpc)
     if not term.host and term.io then
       vim.fn.delete(term.io, "rf")
     end
-    error(err)
+    if not ok then
+      error(shown)
+    end
+    return nil, err
   end
   terms[#terms + 1] = term
   mark_used(term)
@@ -108,20 +111,13 @@ local function new_term(host, rpc)
   return term
 end
 
-local function reconnect(host)
-  local rpc = require("noren.host").connect(host)
-  if rpc then
-    return new_term(host, rpc)
-  end
-end
-
 --- Focus the most recent terminal, showing it if hidden; start one if there is none.
 ---@param new boolean? always start a new terminal
 ---@return noren.Term
 function M.open(new)
   prune()
   if new or not last then
-    return new_term()
+    return assert(new_term())
   end
   last:focus()
   return last
@@ -176,7 +172,7 @@ function M.select(entry)
     selected = entry.term
     selected:focus()
   elseif entry.host then
-    selected = assert(reconnect(entry.host), "noren: the session is no longer reachable")
+    selected = assert(new_term(entry.host))
   else
     return
   end
@@ -255,7 +251,7 @@ function M.toggle()
       local previous = require("noren.host").last_used()
       for i, entry in ipairs(entries) do
         if entry.id == previous then
-          term = reconnect(entry.host)
+          term = new_term(entry.host)
           if term then
             return term
           end
@@ -265,7 +261,7 @@ function M.toggle()
       end
     end
     if #entries == 1 then
-      term = reconnect(entries[1].host)
+      term = new_term(entries[1].host)
       if term then
         return term
       end
@@ -274,7 +270,7 @@ function M.toggle()
       return
     end
   end
-  return new_term()
+  return assert(new_term())
 end
 
 return M

@@ -124,7 +124,10 @@ end
 --- Show the terminal in a new window and focus it, starting the shell on first use.
 function Term:show()
   if not self.chan and (self.host or self.config.persist) then
-    self:start_persistent()
+    local ok, err = self:start_persistent()
+    if not ok then
+      return nil, err
+    end
   end
   self:open_win()
   if not self.chan then
@@ -135,6 +138,7 @@ function Term:show()
     vim.cmd.startinsert()
   end
   changed()
+  return true
 end
 
 --- Close every window showing the terminal in the current tabpage; the shell keeps running.
@@ -273,6 +277,71 @@ function Term.relay_exit(buf, code)
   end
 end
 
+-- Notifications cannot return the host's channel ID as nvim_get_api_info does.
+-- Name our connection so the host can find it and send the claim result back on it.
+local CLAIM = [[
+  local name, buf = ...
+  for _, info in ipairs(vim.api.nvim_list_chans()) do
+    if info.client and info.client.name == name then
+      local ok, state = pcall(_G.noren_attach, info.id, buf)
+      vim.rpcnotify(info.id, "nvim_exec_lua", "require('noren.term').claim_reply(...)", {
+        buf, info.id, ok and state or { error = tostring(state) },
+      })
+      return
+    end
+  end
+]]
+
+function Term.claim_reply(buf, chan, state)
+  local self = relays[buf]
+  if self then
+    self.claim_result = { chan = chan, state = state }
+  end
+end
+
+local function claim(self)
+  local rpc = self.rpc
+  local name = ("noren:%d:%d"):format(vim.uv.os_getpid(), rpc)
+  local dict = vim.empty_dict()
+  local ok, sent = pcall(vim.rpcnotify, rpc, "nvim_set_client_info", name, dict, "remote", dict, dict)
+  if not ok or sent == false then
+    return nil, "noren: the session is no longer reachable"
+  end
+
+  local send = true
+  local reached = vim.wait(1500, function()
+    local result = self.claim_result
+    if result then
+      if not result.state.repaint then
+        return true
+      end
+      self.claim_result = nil
+      send = true
+    end
+    if not next(api.nvim_get_chan_info(rpc)) then
+      return true
+    end
+    if send then
+      send = false
+      local notified, queued = pcall(vim.rpcnotify, rpc, "nvim_exec_lua", CLAIM, { name, self.buf })
+      return not notified or queued == false
+    end
+    return false
+  end, 20)
+
+  local result = self.claim_result
+  self.claim_result = nil
+  if not reached then
+    return nil, "noren: timed out waiting for the session"
+  elseif not result then
+    return nil, "noren: the session is no longer reachable"
+  elseif not (result.state.segments and #result.state.segments > 0) then
+    return nil, "noren: " .. (result.state.error or "invalid host reply")
+  end
+  self.host_chan = result.chan
+  return result.state
+end
+
 function Term:start_persistent()
   local host = require("noren.host")
   if not self.host then
@@ -288,22 +357,16 @@ function Term:start_persistent()
   end
   self.io, self.argv = self.host.io, self.host.argv
   self.request_id = math.floor(vim.uv.hrtime() / 1000)
-  self.rpc = self.rpc or assert(host.connect(self.host), "noren: the session is no longer reachable")
+  self.rpc = host.connect(self.host)
+  if not self.rpc then
+    return nil, "noren: the session is no longer reachable"
+  end
   self.pending_output = {}
   relays[self.buf] = self
-  local chan = vim.rpcrequest(self.rpc, "nvim_get_api_info")[1]
-  local function claim()
-    return vim.rpcrequest(self.rpc, "nvim_exec_lua", "return _G.noren_attach(...)", { chan, self.buf })
+  local state, claim_err = claim(self)
+  if not state then
+    return nil, claim_err
   end
-  local state = claim()
-  if state.repaint then
-    vim.wait(1500, function()
-      state = claim()
-      return not state.repaint
-    end, 20)
-  end
-  assert(state.segments and #state.segments > 0, "noren: " .. (state.error or "invalid host reply"))
-  self.host_chan = chan
 
   local function fit(seg)
     return { width = math.min(seg[1], vim.o.columns), height = math.min(seg[2], vim.o.lines - vim.o.cmdheight) }
@@ -391,6 +454,7 @@ function Term:start_persistent()
     end
   end
   vim.defer_fn(watch, 1000)
+  return true
 end
 
 function Term:attach()

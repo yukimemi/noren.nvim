@@ -90,7 +90,7 @@ programs intact. No tmux or external multiplexer is required; on Windows the hos
 
 After restarting Neovim, `:NorenToggle` reconnects to the last-used session if it is detached.
 Otherwise, it reconnects to the only detached session, offers a picker if there are several, or starts a new
-shell if there are none. If it cannot connect to an automatically chosen session, it tries the remaining
+shell if there are none. If it cannot reattach to an automatically chosen session, it tries the remaining
 choices or starts a new shell. Canceling the picker does not start a shell. Use `:NorenSessions` or
 `:NorenReattach` to choose a specific session, or `:Noren!` to explicitly start a new shell.
 
