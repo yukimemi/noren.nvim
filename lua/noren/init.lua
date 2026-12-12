@@ -51,27 +51,30 @@ local function mark_used(term)
   end
 end
 
--- Give responsive hosts a chance to publish their detached status before a restart.
--- Share one deadline across all hosts; an unresponsive one must not hold up exit.
+-- Let responsive hosts publish detached status and then close their connections.
+-- Wait only for local channel closures, never for registry I/O during shutdown.
+local DETACH_ON_LEAVE = [[
+  local chan = ...
+  _G.noren_detach(chan)
+  vim.fn.chanclose(chan)
+]]
+
 vim.api.nvim_create_autocmd("VimLeavePre", {
   callback = function()
     local pending = {}
     for _, term in ipairs(terms) do
       if term.rpc and term.host_chan then
-        local ok, sent =
-          pcall(vim.rpcnotify, term.rpc, "nvim_exec_lua", "return _G.noren_detach(...)", { term.host_chan })
+        local ok, sent = pcall(vim.rpcnotify, term.rpc, "nvim_exec_lua", DETACH_ON_LEAVE, { term.host_chan })
         if ok and sent ~= false then
-          pending[term.host.id] = true
+          pending[term.rpc] = true
         end
       end
     end
     if next(pending) then
-      local host = require("noren.host")
       vim.wait(200, function()
-        for id in pairs(pending) do
-          local status = host.status(id)
-          if status and status.attached == false then
-            pending[id] = nil
+        for rpc in pairs(pending) do
+          if not next(vim.api.nvim_get_chan_info(rpc)) then
+            pending[rpc] = nil
           end
         end
         return next(pending) == nil

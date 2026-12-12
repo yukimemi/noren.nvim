@@ -57,7 +57,11 @@ local function text(value)
 end
 
 local function refresh(state, preferred_id)
-  if not visible(state) or api.nvim_win_get_tabpage(state.win) ~= api.nvim_get_current_tabpage() then
+  if
+    vim.v.exiting ~= vim.NIL
+    or not visible(state)
+    or api.nvim_win_get_tabpage(state.win) ~= api.nvim_get_current_tabpage()
+  then
     return
   end
   local entries = require("noren").entries()

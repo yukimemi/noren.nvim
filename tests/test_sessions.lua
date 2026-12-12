@@ -264,15 +264,43 @@ local function block_host()
   return resume
 end
 
-T["forced quit does not wait for an unresponsive host"] = function()
+T["forced quit stays bounded with an unresponsive host and slow registry reads"] = function()
   setup(true)
   child.cmd("Noren")
   local resume = block_host()
+  child.lua([[
+    require("noren.host").status = function()
+      vim.uv.sleep(3000)
+    end
+  ]])
   child.api_notify.nvim_command("qa!")
   local status = vim.fn.jobwait({ child.job.id }, 2000)[1]
   vim.fn.writefile({}, resume)
   eq(status, 0)
   child.stop()
+end
+
+T["forced quit lets a responsive host publish its detached status"] = function()
+  setup(true)
+  child.cmd("Noren")
+  local host = child.lua_get('require("noren").list()[1].host')
+  child.lua([[
+    local term = require("noren").list()[1]
+    vim.rpcrequest(term.rpc, "nvim_exec_lua", [=[
+      local detach = _G.noren_detach
+      _G.noren_detach = function(chan)
+        vim.uv.sleep(100)
+        detach(chan)
+      end
+    ]=], {})
+  ]])
+  local status_file = vim.fs.joinpath(vim.fs.dirname(host.io), "status.json")
+  eq(vim.json.decode(vim.fn.readfile(status_file)[1]).attached, true)
+  child.api_notify.nvim_command("qa!")
+  local status = vim.fn.jobwait({ child.job.id }, 2000)[1]
+  child.stop()
+  eq(status, 0)
+  eq(vim.json.decode(vim.fn.readfile(status_file)[1]).attached, false)
 end
 
 T["toggle reuses the last host after an immediate restart even when detach is delayed"] = function()
@@ -299,6 +327,27 @@ T["toggle reuses the last host after an immediate restart even when detach is de
   other.lua([[require("noren").toggle()]])
   eq(other.lua_get('require("noren").list()[1].host.id'), id)
   eq(other.lua_get('#require("noren").entries()'), 1)
+end
+
+T["toggle recovers another session when the preferred shell exits just after claiming"] = function()
+  setup(true)
+  child.cmd("Noren")
+  local survivor = child.lua_get('require("noren").list()[1].host.id')
+  child.cmd("NorenDetach")
+  child.cmd("Noren!")
+  child.cmd("NorenDetach")
+  child.lua([[
+    local term = require("noren.term")
+    local reply = term.claim_reply
+    term.claim_reply = function(buf, chan, state)
+      term.claim_reply = reply
+      reply(buf, chan, state)
+      term.relay_exit(buf, 0)
+    end
+  ]])
+  child.cmd("NorenToggle")
+  eq(child.lua_get('require("noren").list()[1].host.id'), survivor)
+  eq(child.api.nvim_get_current_buf(), child.lua_get('require("noren").list()[1].buf'))
 end
 
 T["toggle skips a detached host that accepts IPC but does not reply"] = function()

@@ -268,7 +268,7 @@ function Term.relay_exit(buf, code)
   local self = relays[buf]
   if self then
     vim.schedule(function()
-      if relays[buf] == self then
+      if vim.v.exiting == vim.NIL and relays[buf] == self then
         local exit = require("noren.host").take_exit(self.host)
         self:release()
         self:on_exit(code or exit or 1)
@@ -333,6 +333,9 @@ local function claim(self)
   self.claim_result = nil
   if wait_status == -2 then
     return nil, "noren: attachment interrupted", true
+  elseif not self:alive() then
+    -- The wait can run relay_exit after a successful reply, wiping the buffer before replay.
+    return nil, "noren: the shell exited during attachment"
   elseif not reached then
     return nil, "noren: timed out waiting for the session"
   elseif not result then
@@ -340,7 +343,7 @@ local function claim(self)
   elseif not (result.state.segments and #result.state.segments > 0) then
     return nil, "noren: " .. (result.state.error or "invalid host reply")
   end
-  self.host_chan = result.chan
+  self.host_chan = self.rpc and result.chan or nil
   return result.state
 end
 
