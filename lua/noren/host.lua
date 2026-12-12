@@ -56,6 +56,16 @@ function M.remember(id)
   end
 end
 
+function M.status(id)
+  local text = read_file(vim.fs.joinpath(path(id), "status.json"))
+  if text then
+    local ok, data = pcall(vim.json.decode, text)
+    if ok and type(data) == "table" then
+      return data
+    end
+  end
+end
+
 local function read_info(id)
   local text = read_file(vim.fs.joinpath(path(id), "info.json"))
   if not text then
@@ -75,13 +85,10 @@ local function read_info(id)
     and info.io == vim.fs.joinpath(path(id), "io")
     and type(info.started) == "number"
   then
-    local status = read_file(vim.fs.joinpath(path(id), "status.json"))
+    local status = M.status(id)
     if status then
-      local decoded, data = pcall(vim.json.decode, status)
-      if decoded and type(data) == "table" then
-        info.attached = data.attached == true
-        info.cwd_uri = type(data.cwd_uri) == "string" and data.cwd_uri or nil
-      end
+      info.attached = status.attached == true
+      info.cwd_uri = type(status.cwd_uri) == "string" and status.cwd_uri or nil
     end
     return info
   end

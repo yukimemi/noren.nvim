@@ -234,6 +234,74 @@ T["persistent shell retains its draft and runs after editor exit"] = function()
   wait('#require("noren").entries() == 0')
 end
 
+T["forced quit does not wait for an unresponsive host"] = function()
+  setup(true)
+  child.cmd("Noren")
+  local blocked = vim.fs.joinpath(state_dir, "host-blocked")
+  local resume = vim.fs.joinpath(state_dir, "host-resume")
+  child.lua(
+    [[
+    local term = require("noren").list()[1]
+    vim.rpcnotify(term.rpc, "nvim_exec_lua", [=[
+      local blocked, resume = ...
+      vim.fn.writefile({}, blocked)
+      local deadline = vim.uv.hrtime() + 10e9
+      while not vim.uv.fs_stat(resume) and vim.uv.hrtime() < deadline do
+        vim.uv.sleep(10)
+      end
+    ]=], { ... })
+  ]],
+    { blocked, resume }
+  )
+  eq(
+    vim.wait(2000, function()
+      return vim.uv.fs_stat(blocked) ~= nil
+    end, 10),
+    true
+  )
+
+  child.api_notify.nvim_command("qa!")
+  local status = vim.fn.jobwait({ child.job.id }, 2000)[1]
+  vim.fn.writefile({}, resume)
+  eq(status, 0)
+  child.stop()
+end
+
+T["toggle opens a shell when the only registered session cannot be reached"] = function()
+  setup(true)
+  child.lua([[
+    local id = vim.fn.getpid() .. "-0"
+    local dir = vim.fs.joinpath(vim.fn.stdpath("state"), "noren", "hosts", id)
+    vim.fn.mkdir(dir, "p")
+    vim.fn.writefile({ vim.json.encode({
+      id = id,
+      pid = vim.fn.getpid(),
+      pipe = vim.v.servername .. "-missing",
+      cwd = vim.fn.getcwd(),
+      argv = { "pwsh" },
+      io = vim.fs.joinpath(dir, "io"),
+      started = 0,
+    }) }, vim.fs.joinpath(dir, "info.json"))
+    vim.fn.writefile({}, vim.fs.joinpath(dir, "accepted"))
+    _G.stale = id
+  ]])
+  eq(child.lua_get('require("noren").entries()[1].status'), "detached")
+  child.cmd("NorenToggle")
+  local entry = child.lua_get([[
+    (function()
+      local term = require("noren").list()[1]
+      return { id = term.host.id, shown = vim.api.nvim_get_current_buf() == term.buf }
+    end)()
+  ]])
+  eq(entry.shown, true)
+  eq(entry.id == child.lua_get("_G.stale"), false)
+
+  child.cmd("NorenDetach")
+  child.lua([[require("noren.host").remember(_G.stale)]])
+  child.cmd("NorenToggle")
+  eq(child.lua_get('require("noren").list()[1].host.id'), entry.id)
+end
+
 T["toggle after editor restart recovers the last-used shell, not the newest"] = function()
   setup(true)
   child.cmd("NorenToggle")

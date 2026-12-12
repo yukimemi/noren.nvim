@@ -51,21 +51,41 @@ local function mark_used(term)
   end
 end
 
--- Release the daemon's claim before exit rather than waiting for its disconnect poll.
+-- Give responsive hosts a chance to publish their detached status before a restart.
+-- Share one deadline across all hosts; an unresponsive one must not hold up exit.
 vim.api.nvim_create_autocmd("VimLeavePre", {
   callback = function()
+    local pending = {}
     for _, term in ipairs(terms) do
-      if term.rpc then
-        term:release()
+      if term.rpc and term.host_chan then
+        local ok, sent =
+          pcall(vim.rpcnotify, term.rpc, "nvim_exec_lua", "return _G.noren_detach(...)", { term.host_chan })
+        if ok and sent then
+          pending[term.host.id] = true
+        end
       end
+    end
+    if next(pending) then
+      local host = require("noren.host")
+      vim.wait(200, function()
+        for id in pairs(pending) do
+          local status = host.status(id)
+          if status and status.attached == false then
+            pending[id] = nil
+          end
+        end
+        return next(pending) == nil
+      end, 10)
     end
   end,
 })
 
----@param host table?
+---@param host noren.Host?
+---@param rpc integer?
 ---@return noren.Term
-local function new_term(host)
+local function new_term(host, rpc)
   local term = require("noren.term").new(M.config, host)
+  term.rpc = rpc
   local ok, err = pcall(term.show, term)
   if not ok then
     term:release()
@@ -86,6 +106,13 @@ local function new_term(host)
     end,
   })
   return term
+end
+
+local function reconnect(host)
+  local rpc = require("noren.host").connect(host)
+  if rpc then
+    return new_term(host, rpc)
+  end
 end
 
 --- Focus the most recent terminal, showing it if hidden; start one if there is none.
@@ -149,7 +176,7 @@ function M.select(entry)
     selected = entry.term
     selected:focus()
   elseif entry.host then
-    selected = new_term(entry.host)
+    selected = assert(reconnect(entry.host), "noren: the session is no longer reachable")
   else
     return
   end
@@ -224,15 +251,25 @@ function M.toggle()
 
   if M.config.persist then
     local entries = detached_entries()
-    if #entries == 1 then
-      return M.select(entries[1])
-    elseif #entries > 1 then
+    if #entries > 1 then
       local previous = require("noren.host").last_used()
-      for _, entry in ipairs(entries) do
+      for i, entry in ipairs(entries) do
         if entry.id == previous then
-          return M.select(entry)
+          term = reconnect(entry.host)
+          if term then
+            return term
+          end
+          table.remove(entries, i)
+          break
         end
       end
+    end
+    if #entries == 1 then
+      term = reconnect(entries[1].host)
+      if term then
+        return term
+      end
+    elseif #entries > 1 then
       pick(entries, "Reattach Noren session")
       return
     end

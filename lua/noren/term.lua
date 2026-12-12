@@ -288,7 +288,7 @@ function Term:start_persistent()
   end
   self.io, self.argv = self.host.io, self.host.argv
   self.request_id = math.floor(vim.uv.hrtime() / 1000)
-  self.rpc = assert(host.connect(self.host), "noren: the session is no longer reachable")
+  self.rpc = self.rpc or assert(host.connect(self.host), "noren: the session is no longer reachable")
   self.pending_output = {}
   relays[self.buf] = self
   local chan = vim.rpcrequest(self.rpc, "nvim_get_api_info")[1]
