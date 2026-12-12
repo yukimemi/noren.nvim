@@ -275,7 +275,7 @@ T["forced quit does not wait for an unresponsive host"] = function()
   child.stop()
 end
 
-T["forced quit waits for a delayed detach before immediate restart"] = function()
+T["toggle reuses the last host after an immediate restart even when detach is delayed"] = function()
   setup(true)
   child.cmd("Noren")
   local id = child.lua_get('require("noren").list()[1].host.id')
@@ -287,17 +287,18 @@ T["forced quit waits for a delayed detach before immediate restart"] = function(
     vim.rpcrequest(term.rpc, "nvim_exec_lua", [=[
       local detach = _G.noren_detach
       _G.noren_detach = function(chan)
-        vim.uv.sleep(150)
+        vim.uv.sleep(400)
         detach(chan)
       end
     ]=], {})
   ]])
   child.api_notify.nvim_command("qa!")
-  eq(vim.fn.jobwait({ child.job.id }, 2000)[1], 0)
-  eq(other.lua_get('require("noren").entries()[1].status'), "detached")
+  local status = vim.fn.jobwait({ child.job.id }, 2000)[1]
+  child.stop()
+  eq(status, 0)
   other.lua([[require("noren").toggle()]])
   eq(other.lua_get('require("noren").list()[1].host.id'), id)
-  child.stop()
+  eq(other.lua_get('#require("noren").entries()'), 1)
 end
 
 T["toggle skips a detached host that accepts IPC but does not reply"] = function()

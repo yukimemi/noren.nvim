@@ -229,14 +229,14 @@ function M.detach(entry)
   return true
 end
 
-local function detached_entries()
+local function detached_entries(entries)
   return vim.tbl_filter(function(entry)
     return entry.status == "detached"
-  end, M.entries())
+  end, entries)
 end
 
 function M.reattach()
-  pick(detached_entries(), "Reattach Noren session")
+  pick(detached_entries(M.entries()), "Reattach Noren session")
 end
 
 --- Toggle the local terminal, or recover a persistent session before starting a new one.
@@ -254,28 +254,27 @@ function M.toggle()
   end
 
   if M.config.persist then
-    local entries = detached_entries()
-    local _, interrupted
-    if #entries > 1 then
-      local previous = require("noren.host").last_used()
-      for i, entry in ipairs(entries) do
-        if entry.id == previous then
-          term, _, interrupted = new_term(entry.host)
-          if term or interrupted then
-            return term
-          end
-          table.remove(entries, i)
-          break
+    local entries = M.entries()
+    local previous = #entries > 0 and require("noren.host").last_used()
+    for i, entry in ipairs(entries) do
+      if entry.id == previous then
+        -- A restarting editor can see a stale attached status; let the host arbitrate.
+        local resumed, _, interrupted = new_term(entry.host)
+        if resumed or interrupted then
+          return resumed
         end
+        table.remove(entries, i)
+        break
       end
     end
-    if #entries == 1 then
-      term, _, interrupted = new_term(entries[1].host)
-      if term or interrupted then
-        return term
+    local detached = detached_entries(entries)
+    if #detached == 1 then
+      local resumed, _, interrupted = new_term(detached[1].host)
+      if resumed or interrupted then
+        return resumed
       end
-    elseif #entries > 1 then
-      pick(entries, "Reattach Noren session")
+    elseif #detached > 1 then
+      pick(detached, "Reattach Noren session")
       return
     end
   end
