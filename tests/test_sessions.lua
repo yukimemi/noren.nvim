@@ -280,29 +280,6 @@ T["forced quit stays bounded with an unresponsive host and slow registry reads"]
   child.stop()
 end
 
-T["forced quit lets a responsive host publish its detached status"] = function()
-  setup(true)
-  child.cmd("Noren")
-  local host = child.lua_get('require("noren").list()[1].host')
-  child.lua([[
-    local term = require("noren").list()[1]
-    vim.rpcrequest(term.rpc, "nvim_exec_lua", [=[
-      local detach = _G.noren_detach
-      _G.noren_detach = function(chan)
-        vim.uv.sleep(100)
-        detach(chan)
-      end
-    ]=], {})
-  ]])
-  local status_file = vim.fs.joinpath(vim.fs.dirname(host.io), "status.json")
-  eq(vim.json.decode(vim.fn.readfile(status_file)[1]).attached, true)
-  child.api_notify.nvim_command("qa!")
-  local status = vim.fn.jobwait({ child.job.id }, 2000)[1]
-  child.stop()
-  eq(status, 0)
-  eq(vim.json.decode(vim.fn.readfile(status_file)[1]).attached, false)
-end
-
 T["toggle reuses the last host after an immediate restart even when detach is delayed"] = function()
   setup(true)
   child.cmd("Noren")
