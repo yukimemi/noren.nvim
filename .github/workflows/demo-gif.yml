@@ -40,15 +40,24 @@ jobs:
 
   publish:
     needs: generate
-    if: github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
       group: publish-demo-gif
       cancel-in-progress: false
     steps:
+      - name: Match the default branch exactly
+        id: default_branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo 'matches=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Check PR publication token
         id: pr_auth
+        if: steps.default_branch.outputs.matches == 'true'
         env:
           PR_TOKEN: ${{ secrets.KATA_APPLY_TOKEN }}
         run: |
