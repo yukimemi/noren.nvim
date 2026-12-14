@@ -1,0 +1,3 @@
+unset PROMPT_COMMAND
+PS1='bash> '
+HISTFILE=/dev/null
