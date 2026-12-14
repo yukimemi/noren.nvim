@@ -11,7 +11,7 @@ Set CursorBlink false
 Set TypingSpeed 85ms
 
 Hide
-Type "nvim -u /repo/vhs/init.lua -i NONE"
+Type 'nvim -u "$NOREN_DEMO_REPO/vhs/init.lua" -i NONE'
 Enter
 Wait+Screen /Ready: open a terminal/
 Show

@@ -1,7 +1,9 @@
+# VHS v0.12.0 can exit successfully without writing a GIF; keep the working pin.
 FROM ghcr.io/charmbracelet/vhs:v0.11.0
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
-    && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && bash -c '((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4)))'
 
 ARG NVIM_VERSION=v0.11.4
 RUN curl -fsSL --retry 5 -o /tmp/nvim.tar.gz \

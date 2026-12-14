@@ -1,5 +1,5 @@
 local api = vim.api
-vim.opt.runtimepath:prepend("/repo")
+vim.opt.runtimepath:prepend(assert(vim.env.NOREN_DEMO_REPO))
 vim.o.loadplugins = false
 vim.cmd.runtime("plugin/noren.lua")
 local noren = require("noren")
@@ -7,6 +7,11 @@ noren.setup({ shell = "bash", float = { width = 0.94, height = 0.75, border = "r
 
 vim.o.termguicolors = true
 vim.cmd.colorscheme("habamax")
+api.nvim_set_hl(0, "Normal", { fg = "#cdd6f4", bg = "#1e1e2e" })
+api.nvim_set_hl(0, "NormalFloat", { fg = "#cdd6f4", bg = "#24273a" })
+api.nvim_set_hl(0, "FloatBorder", { fg = "#89b4fa", bg = "#24273a" })
+api.nvim_set_hl(0, "StatusLine", { fg = "#181825", bg = "#89b4fa", bold = true })
+api.nvim_set_hl(0, "StatusLineNC", { link = "StatusLine" })
 vim.o.laststatus = 3
 vim.o.showmode = false
 vim.o.showcmd = false
@@ -16,56 +21,94 @@ vim.o.guicursor = "n:block,t:ver25"
 
 -- Only observe the editor. All input comes from the tape, and all shell text
 -- comes from the real terminal and its overlay.
-local typed = "bash> echo hello world"
+local prompt = "bash> "
+local typed = "echo hello world"
+local edited = "echo world"
+local hello_col = #"echo "
+local prompt_row
+local progress = vim.fn.getcwd() .. "/progress"
+
+local function cell_to_byte(line, cells)
+  local width, byte = 0, 0
+  while byte < #line and width < cells do
+    local char = vim.fn.strcharpart(line:sub(byte + 1), 0, 1)
+    width = width + vim.fn.strdisplaywidth(char)
+    byte = byte + #char
+  end
+  return byte + math.max(0, cells - width)
+end
+
+local function in_terminal(term, mode)
+  return api.nvim_get_current_buf() == term.buf and api.nvim_get_mode().mode == mode
+end
+
+local function cursor_col(row)
+  local cursor = api.nvim_win_get_cursor(0)
+  return cursor[1] == row and cursor[2] or nil
+end
+
 local stages = {
   {
     "Ready: open a terminal",
-    function()
-      return true
-    end,
   },
   {
     "Terminal: Bash ready",
-    function(mode, line)
-      return mode == "t" and line == "bash> "
+    function(term, row, input)
+      if in_terminal(term, "t") and input == "" then
+        prompt_row = row
+        return true
+      end
     end,
   },
   {
     "Terminal: command typed",
-    function(mode, line)
-      return mode == "t" and line == typed
+    function(term, row, input)
+      return in_terminal(term, "t") and row == prompt_row and input == typed
     end,
   },
   {
     "Esc: Normal mode",
-    function(mode, line)
-      return mode == "nt" and line == typed
+    function(term, row, input, start)
+      local col = cursor_col(row)
+      return in_terminal(term, "nt") and row == prompt_row and input == typed and col and col > start + hello_col
     end,
   },
   {
     "Fh: cursor on hello",
-    function(mode, line, row)
-      local cursor = api.nvim_win_get_cursor(0)
-      return mode == "nt" and line == typed and cursor[1] == row and cursor[2] == #"bash> echo "
+    function(term, row, input, start)
+      return in_terminal(term, "nt") and row == prompt_row and input == typed and cursor_col(row) == start + hello_col
     end,
   },
   {
     "dw: edit in overlay",
-    function(mode, line)
-      return mode == "n"
-        and line == typed
-        and vim.bo.buftype == "nofile"
-        and api.nvim_get_current_line() == "echo world"
+    function(term, row, input)
+      if api.nvim_get_mode().mode ~= "n" or row ~= prompt_row or input ~= typed then
+        return false
+      end
+      local cfg = api.nvim_win_get_config(0)
+      if cfg.relative ~= "win" or not vim.tbl_contains(term:wins(), cfg.win) then
+        return false
+      end
+      -- The overlay starts at the prompt's screen column on the terminal row.
+      return cfg.bufpos
+        and cfg.bufpos[1] == row - 1
+        and cfg.bufpos[2] == 0
+        and cfg.row == 0
+        and cfg.col == term.input_start[2]
+        and api.nvim_get_current_buf() ~= term.buf
+        and api.nvim_buf_line_count(0) == 1
+        and api.nvim_get_current_line() == edited
+        and cursor_col(1) == hello_col
     end,
   },
   {
     "Enter: command ran",
-    function(mode, line, row, term)
-      if mode ~= "t" or line ~= "bash> " or row < 3 then
+    function(term, row, input)
+      if not in_terminal(term, "t") or input ~= "" or row ~= prompt_row + 2 then
         return false
       end
-      local previous = api.nvim_buf_get_lines(term.buf, row - 3, row - 1, false)
-      return previous[1] == "bash> echo world" and previous[2] == "world"
+      local previous = api.nvim_buf_get_lines(term.buf, prompt_row - 1, row - 1, false)
+      return previous[1] == prompt .. edited and previous[2] == "world"
     end,
   },
 }
@@ -81,13 +124,16 @@ timer:start(
       return
     end
     local term = noren.list()[1]
-    local row = term and term.integrated and term.at_prompt and term.input_start and term.input_start[1]
-    local line = row and api.nvim_buf_get_lines(term.buf, row - 1, row, false)[1]
-    local mode = api.nvim_get_mode().mode
-    if (index == 1 or line) and stage[2](mode, line, row, term) then
+    local pos = term and term:alive() and term.integrated and term.at_prompt and term.input_start
+    local line = pos and api.nvim_buf_get_lines(term.buf, pos[1] - 1, pos[1], false)[1]
+    local start = line and cell_to_byte(line, pos[2])
+    if
+      index == 1
+      or (start and line:sub(1, start) == prompt and stage[2](term, pos[1], line:sub(start + 1), start))
+    then
       vim.o.statusline = " noren.nvim  |  " .. stage[1]
       vim.cmd.redrawstatus()
-      vim.fn.writefile({ stage[1] }, "/out/progress")
+      vim.fn.writefile({ stage[1] }, progress)
       index = index + 1
       if not stages[index] then
         timer:close()

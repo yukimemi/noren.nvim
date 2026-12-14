@@ -228,7 +228,13 @@ bash vhs/regen.sh
 The script builds a Linux x86-64 VHS image with Neovim and Bash. The recording uses
 the checked-out plugin and an isolated editor and shell configuration. It replaces
 `assets/demo.gif` only after confirming the edit, the shell output, and that the GIF
-decodes to multiple distinct frames.
+decodes to multiple distinct frames at 760 × 340. It also checks the README embed.
+
+Without Docker, install VHS v0.11.0, its ttyd and Chromium dependencies, FFmpeg
+(including `ffprobe`), Neovim 0.11 or newer, Bash 4.4 or newer, and DejaVu Sans Mono.
+Then run `bash vhs/regen.sh --local`. This uses the same tape and isolated configuration.
+To verify the checked-in GIF and its README embed without recording, run
+`bash vhs/verify.sh` with FFmpeg installed.
 
 On GitHub, open **Actions → Regenerate demo GIF → Run workflow**. Download the
 `demo-gif` artifact from the run summary. A manual run on the default branch also
