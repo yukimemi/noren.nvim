@@ -8,6 +8,8 @@
 
 A small terminal for Neovim that replaces your shell's vi mode with Neovim's own modes. Pure Lua.
 
+![In Neovim, :Noren opens Bash, Esc enters Normal mode, Fh moves to hello, and dw changes echo hello world to echo world in the overlay. Enter runs the edit and prints world.](assets/demo.gif)
+
 - `<Esc>` at the prompt leaves Terminal mode. While a command runs, `<Esc>` goes to the program (vim, fzf, lazygit, …).
 - Move anywhere on the command line in Normal mode, press `i` / `a` / `I` / `A`, and the shell's cursor follows.
 - Edit the command line with any Normal-mode command (`dw`, `ciw`, `x`, `p`, `.`, `u`, …): an overlay holding the
@@ -214,6 +216,30 @@ noren.sessions()   -- toggle or focus the sidebar
 noren.detach()
 noren.reattach()
 ```
+
+## Regenerate the demo
+
+From the repository root on Linux (or WSL on Windows), with Docker running:
+
+```sh
+bash vhs/regen.sh
+```
+
+The script builds a Linux x86-64 VHS image with Neovim and Bash. The recording uses
+the checked-out plugin and an isolated editor and shell configuration. It replaces
+`assets/demo.gif` only after confirming the edit, the shell output, and that the GIF
+decodes to multiple distinct frames at 760 × 340. It also checks the README embed.
+
+Without Docker, install VHS v0.11.0, its ttyd and Chromium dependencies, FFmpeg
+(including `ffprobe`), Neovim 0.11 or newer, Bash 4.4 or newer, and DejaVu Sans Mono.
+Then run `bash vhs/regen.sh --local`. This uses the same tape and isolated configuration.
+To verify the checked-in GIF and its README embed without recording, run
+`bash vhs/verify.sh` with FFmpeg installed.
+
+On GitHub, open **Actions → Regenerate demo GIF → Run workflow**. Download the
+`demo-gif` artifact from the run summary. A manual run on the default branch also
+opens or updates a GIF-only PR on `chore/demo-gif` if `KATA_APPLY_TOKEN` is configured.
+Without that token, the run succeeds with the artifact only.
 
 ## License
 
