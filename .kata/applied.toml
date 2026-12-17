@@ -1,5 +1,5 @@
 preset = "github.com/yukimemi/pj-presets:nvim"
-applied_at = "2026-12-15T03:26:05.327908806Z"
+applied_at = "2026-12-17T03:17:39.017516026Z"
 
 [[templates]]
 source = "github.com/yukimemi/pj-base"
@@ -36,7 +36,7 @@ content_hash = "6516f45e93710c8a3178c88560d6467a384a8afae73b2ae27e2664ae07af2410
 content_hash = "022fbfe1cb9f3bf6a8589a908f4ed43ca3fc40f8011d472291c11dea96d0af3c"
 
 [files.".github/workflows/ci.yml"]
-content_hash = "a7bf75e8aa95ac83ca3c5f4ac112a3474c9db619e37435dded4575870ecfa91a"
+content_hash = "071512d6acc6aae95ab18888ce29b448e4657f864edded3cbfea69adf3334b54"
 
 [files.".github/workflows/kata-apply.yml"]
 content_hash = "c47add76ce8c17a0fff04bc18d2bbd8fe8c3cd03cd93fbe24a16ec4ba162aff4"
